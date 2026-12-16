@@ -29,3 +29,20 @@ One line per voice file. Times match `vider_rough_cut.mp4`.
 | 23 | 17 | 0:57 | Vider | ועוד אחת... 99 פלוס?! |
 
 Name the files `01.mp3` … `23.mp3` to match the numbers above.
+
+## New ending (shots 18–22)
+
+The film continues after shot 17 (the "99+" counter). These lines are recorded in `voices/24.mp3` … `voices/34.mp3`.
+
+| # | Shot | Who | Line | Picture |
+|---|---|---|---|---|
+| 24 | 18 – plane | Arbel | כולם עולים! אני מזמין אתכם לניו יורק! | Arbel waves plane tickets at the gate, everyone in sunglasses |
+| 25 | 18 – plane | Yeela | סלפי מהחלון! | Yeela by the window takes a group selfie |
+| 26 | 19 – office | Ori | וידר, עברנו את המיליון! | NYC office, sales graph shooting up |
+| 27 | 19 – office | Berman | אנחנו מיליונרים! | Berman throws paper into the air |
+| 28 | 20 – office | Yeela | יש לכם מקום לעוד שותפה? | Yeela walks in with a laptop |
+| 29 | 20 – office | Vider | ברוכה הבאה לצוות, יעלה. | Vider shakes her hand |
+| 30 | 21 – gym | Lior | עוד אחת, ארבל! עוד אחת! | Lior as coach, spotting the weights |
+| 31 | 21 – gym | Arbel | תראו אותי... אני ענק! | Arbel cartoon-huge, flexing in the mirror |
+| 32 | 22 – office | Mum | הבן שלי מיליונר! | Mum bursts in with a lunch box and a sign |
+| 33+34 | 22 – office | Vider + Yeela (`yeela_group.mp3`) | יעלה! | Whole team cheers in front of the rising graph |
