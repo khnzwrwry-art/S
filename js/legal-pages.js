@@ -2,7 +2,7 @@
 // Legal page content for Startlet: privacy, AI acceptable use, cookies, refunds,
 // accessibility and the consent texts shown in the app.
 
-export const LAST_UPDATED = "October 2026";
+export const LAST_UPDATED = "December 2026";
 
 /* ============================================================
    PRIVACY POLICY
@@ -25,7 +25,7 @@ export const PRIVACY_POLICY = [
        "We do not receive or store your Google password. " +
        "Usage data you create: which business-path steps you mark complete, your selected country, the fact and time " +
        "of your acceptance of these terms, posts you publish to the community feed, and any leaderboard entry you submit. " +
-       "Content you type into the AI mentor or AI content tool, which is sent to Google's Gemini API to generate a response. " +
+       "Content you type into the AI mentor or AI content tool, which, together with the business path and chapter you are on when you use the mentor, is sent to Google's Gemini API to generate a response. " +
        "Photos you attach to a message to the AI mentor: sent to an AI provider (Google Gemini, or Cloudflare Workers AI " +
        "as an automatic fallback) so it can respond to what's in the photo. We do not store these photos ourselves. " +
        "Technical data: standard server logs (IP address, browser type, timestamps) kept by our hosting and infrastructure " +

@@ -1425,34 +1425,64 @@ function renderPhotoPreview(){
 }
 
 /* ---------- AI mentor ---------- */
+const MENTOR_STARTERS=['How do I find my first client?','How much money do I need to start?','How do I market with no budget?','Nobody is buying — what now?'];
+const MENTOR_FOLLOWUPS=['Give me an example','Make it simpler','Write the message for me'];
+// The business and chapter this user is working on now, or null if they haven't started one.
+function mentorContext(){
+ var id=lastActivity&&lastActivity.businessId;
+ var cat=DATA.find(function(c){return c.id===id;})||startedBusinesses()[0];
+ if(!cat)return null;
+ var info=continueChapterInfo(cat.id,chaptersCache[cat.id]);
+ return {name:cat.name,number:info?info.index+1:null,title:info?info.chapter.title:''};
+}
+function mentorStarters(){
+ var c=mentorContext(),own=[];
+ if(c&&c.number)own.push('Help me with chapter '+c.number+': '+c.title);
+ if(c)own.push('What do beginners get wrong in '+c.name+'?');
+ return own.concat(MENTOR_STARTERS);
+}
 function renderAssistant(prefill){
- var sug=['How do I find my first client?','How much money do I need to start?','How do I market with no budget?','Nobody is buying — what now?'];
  clearAttachedPhoto();
+ var ctx=mentorContext();
  var noticeHtml='';
  if(!photoNoticeSeen()){
   noticeHtml='<p class="hint" id="photoNotice">Photos you attach are sent to an AI provider to get feedback. Don\'t send photos of faces, your school, your home, documents, or anything private, and never send nude, sexual or other NSFW photos.</p>';
   markPhotoNoticeSeen();
  }
  document.getElementById('view-assistant').innerHTML=
- '<div class="hero"><h1 class="sm">AI mentor</h1><p>Ask anything about your business — from the first step to the first customer. Direct answers, no promises.</p></div>'+
- '<p class="hint">'+esc(consentNotice('aiTools','What you type here is sent to an AI provider to generate a reply. This includes any photos you attach. Do not enter personal, financial, or confidential information. Sexually explicit or NSFW content is not allowed, in what you send or in what you ask for. AI responses can be wrong — check anything important before acting on it.'))+' '+aupLinkHTML()+'</p>'+
- '<div class="chip-row" id="sugChips">'+sug.map(function(s){return '<button class="chip">'+s+'</button>';}).join('')+'</div>'+
+ '<div class="mentor-head"><span class="badge" style="background:#6C7BD1">'+svg(I.spark,19)+'</span>'+
+  '<div class="mentor-title"><h1>AI mentor</h1><span class="muted-xs">'+(ctx?'On: '+esc(ctx.name)+(ctx.number?', chapter '+ctx.number:''):'Direct answers, no promises')+'</span></div>'+
+  '<button type="button" class="pill" id="newChatBtn">New chat</button></div>'+
+ '<div id="mentorIntro"><p class="muted-sm" style="margin-bottom:12px">Ask anything about your business, or start with one of these:</p>'+
+  '<div class="chip-row" id="sugChips">'+mentorStarters().map(function(s){return '<button type="button" class="chip">'+esc(s)+'</button>';}).join('')+'</div>'+
+  '<p class="hint">'+esc(consentNotice('aiTools','What you type here is sent to an AI provider to generate a reply. This includes any photos you attach. Do not enter personal, financial, or confidential information. Sexually explicit or NSFW content is not allowed, in what you send or in what you ask for. AI responses can be wrong — check anything important before acting on it.'))+' '+aupLinkHTML()+'</p></div>'+
  '<div class="chat-log" id="chatLog" aria-live="polite"></div>'+
- '<p class="hint" id="photoErrorHint"></p>'+
+ '<div class="chip-row" id="followChips"></div>'+
  noticeHtml+
- '<div id="photoPreviewRow"></div>'+
- '<div class="chat-input-row">'+
-  '<button type="button" class="attach-btn" id="attachBtn" aria-label="Attach a photo">'+svg(I.cam,19)+'</button>'+
-  '<input type="file" accept="image/*" id="photoInput" hidden>'+
-  '<textarea id="chatInput" aria-label="Message the mentor" placeholder="Ask anything...">'+esc(prefill||'')+'</textarea>'+
-  '<button class="send-btn" id="sendBtn" aria-label="Send">'+svg('<path d="M4 20l16-8-16-8 3 8-3 8z"/>',18)+'</button>'+
+ '<div class="mentor-composer" id="mentorComposer">'+
+  '<p class="hint" id="photoErrorHint"></p>'+
+  '<div id="photoPreviewRow"></div>'+
+  '<div class="chat-input-row">'+
+   '<button type="button" class="attach-btn" id="attachBtn" aria-label="Attach a photo">'+svg(I.cam,19)+'</button>'+
+   '<input type="file" accept="image/*" id="photoInput" hidden>'+
+   '<textarea id="chatInput" rows="1" aria-label="Message the mentor" placeholder="Ask anything...">'+esc(prefill||'')+'</textarea>'+
+   '<button class="send-btn" id="sendBtn" aria-label="Send">'+svg('<path d="M4 20l16-8-16-8 3 8-3 8z"/>',18)+'</button>'+
+  '</div>'+
+  '<p class="mentor-note">Your messages'+(ctx?' and current chapter':'')+' go to Google\'s Gemini. AI can be wrong. Don\'t share personal details. <span class="link" data-legal="aup">Rules</span></p>'+
  '</div>';
  renderChatLog();
  renderPhotoPreview();
  warmUpAI();
  bindFooterLinks(document.getElementById('view-assistant'));
- document.querySelectorAll('#sugChips .chip').forEach(function(c){c.onclick=function(){document.getElementById('chatInput').value=c.textContent;sendChat();};});
- document.getElementById('sendBtn').onclick=sendChat;
+ bindAskChips('sugChips');
+ document.getElementById('sendBtn').onclick=function(){sendChat();};
+ document.getElementById('sendBtn').disabled=chatBusy;
+ document.getElementById('newChatBtn').onclick=newChat;
+ var view=document.getElementById('view-assistant');
+ view.ontouchmove=view.onwheel=function(){chatFollow=false;};
+ document.getElementById('chatInput').oninput=growChatInput;
+ // The view may still be hidden here, and a hidden box has no height to measure.
+ requestAnimationFrame(growChatInput);
  document.getElementById('chatInput').onkeydown=function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendChat();}};
  document.getElementById('attachBtn').onclick=function(){document.getElementById('photoInput').click();};
  document.getElementById('photoInput').onchange=async function(e){
@@ -1485,6 +1515,28 @@ function mentorMd(t){
  });
  close();return out.join('');
 }
+// A chip sends its own text. A draft or photo already waiting in the box is left alone.
+function bindAskChips(id){
+ document.querySelectorAll('#'+id+' .chip').forEach(function(c){c.onclick=function(){sendChat(c.textContent);};});
+}
+function growChatInput(){
+ var el=document.getElementById('chatInput');if(!el)return;
+ el.style.height='auto';if(el.scrollHeight)el.style.height=Math.min(el.scrollHeight+2,140)+'px';
+}
+function newChat(){
+ chatHistory.forEach(function(m){if(m.photoPreview){try{URL.revokeObjectURL(m.photoPreview);}catch(e){}}});
+ chatHistory=[];chatRun++;chatBusy=false;
+ renderAssistant();window.scrollTo(0,0);
+}
+// Keeps the end of the answer above the writing box while it streams in, but never scrolls the
+// start of the answer off the screen, and stops as soon as the user scrolls by hand.
+function followAnswer(){
+ var log=document.getElementById('chatLog'),box=document.getElementById('mentorComposer');
+ if(!chatFollow||!log||!box||!log.lastElementChild||document.getElementById('view-assistant').hidden)return;
+ var last=log.lastElementChild.getBoundingClientRect(),end=document.getElementById('followChips').getBoundingClientRect();
+ var by=Math.min(Math.max(last.bottom,end.bottom)+12-box.getBoundingClientRect().top,last.top-14);
+ if(by>0)window.scrollBy(0,by);
+}
 function renderChatLog(){
  var log=document.getElementById('chatLog');if(!log)return;
  log.innerHTML=chatHistory.map(function(m){
@@ -1492,45 +1544,76 @@ function renderChatLog(){
   var body=m.content?(m.role==='user'?esc(m.content):mentorMd(m.content)):'';
   return '<div class="msg '+(m.role==='user'?'user':'bot')+'">'+photoHtml+body+'</div>';
  }).join('');
+ var intro=document.getElementById('mentorIntro');if(intro)intro.hidden=chatHistory.length>0;
+ var nc=document.getElementById('newChatBtn');if(nc)nc.hidden=!chatHistory.length;
+ var last=chatHistory[chatHistory.length-1],fc=document.getElementById('followChips');
+ if(fc){
+  fc.innerHTML=(last&&last.answered)?MENTOR_FOLLOWUPS.map(function(t){return '<button type="button" class="chip follow">'+t+'</button>';}).join(''):'';
+  bindAskChips('followChips');
+ }
 }
 const MENTOR_MAX_CHARS=2000,MENTOR_MAX_TURNS=11;
+let chatBusy=false,chatRun=0,chatFollow=true;
 // What the mentor gets to read: the last few messages, not the whole chat. Shorter input is answered
 // faster, and the Worker rejects more than 20 messages or anything over 2000 characters.
 // The count is odd so that it starts and ends with a user message.
+// The first one also says which business and chapter the user is on, so answers fit it.
 function mentorTurns(){
- return chatHistory.slice(0,-1).slice(-MENTOR_MAX_TURNS).map(function(m){return {role:m.role,content:String(m.content||'').slice(0,MENTOR_MAX_CHARS)};});
+ var turns=chatHistory.slice(0,-1).slice(-MENTOR_MAX_TURNS).map(function(m){return {role:m.role,content:String(m.content||'').slice(0,MENTOR_MAX_CHARS)};});
+ var c=mentorContext();
+ if(c&&turns.length){
+  var line='(I am working on '+c.name+(c.number?', chapter '+c.number+': '+c.title:'')+'.)\n';
+  if(line.length+turns[0].content.length<=MENTOR_MAX_CHARS)turns[0].content=line+turns[0].content;
+ }
+ return turns;
 }
-async function sendChat(){
- var input=document.getElementById('chatInput'),text=input.value.trim();
- if(!text&&!chatAttachedImage)return;
+// Sends chipText if a suggestion was tapped, otherwise what is in the box (with its photo).
+async function sendChat(chipText){
+ if(chatBusy)return;
+ var fromChip=typeof chipText==='string';
+ var input=document.getElementById('chatInput'),text=fromChip?chipText:input.value.trim();
+ var sentImage=fromChip?null:chatAttachedImage;
+ if(!text&&!sentImage)return;
  var hint=document.getElementById('photoErrorHint');hint.textContent='';
  if(text.length>MENTOR_MAX_CHARS){hint.textContent='Keep it under '+MENTOR_MAX_CHARS+' characters.';return;}
  if(blockSwearing(text,hint))return;
- var sentImage=chatAttachedImage;
- input.value='';
- chatAttachedImage=null; // ownership of previewUrl transfers to the chat-history entry below; don't revoke it
- renderPhotoPreview();
- chatHistory.push({role:'user',content:text,photoPreview:sentImage?sentImage.previewUrl:null});
- chatHistory.push({role:'assistant',content:sentImage?'Looking at your photo...':'Thinking...'});
- renderChatLog();
- var btn=document.getElementById('sendBtn');btn.disabled=true;
+ if(!fromChip){
+  input.value='';growChatInput();
+  chatAttachedImage=null; // ownership of previewUrl transfers to the chat-history entry below; don't revoke it
+  renderPhotoPreview();
+ }
+ var run=++chatRun,last={role:'assistant',content:sentImage?'Looking at your photo...':'Thinking...'};
+ chatHistory.push({role:'user',content:text,photoPreview:sentImage?sentImage.previewUrl:null},last);
+ chatBusy=true;chatFollow=true;
+ renderChatLog();followAnswer();
+ document.getElementById('sendBtn').disabled=true;
+ var answer='',ok=false;
  try{
   await loadWorker();
   var turns=mentorTurns();
   if(sentImage&&turns.length){turns[turns.length-1].image={mimeType:sentImage.mimeType,data:sentImage.data};}
-  var last=chatHistory[chatHistory.length-1],reply='',pending=false;
-  var paint=function(){pending=false;var log=document.getElementById('chatLog');var bubbles=log?log.querySelectorAll('.msg.bot'):[];
-   var el=bubbles.length?bubbles[bubbles.length-1]:null;if(el){el.innerHTML=mentorMd(last.content);var nearBottom=log.scrollHeight-log.scrollTop-log.clientHeight<120;if(nearBottom)log.scrollTop=log.scrollHeight;}};
+  var pending=false;
+  var paint=function(){
+   pending=false;
+   if(run!==chatRun||!chatBusy)return;
+   var bubbles=document.querySelectorAll('#chatLog .msg.bot'),el=bubbles[bubbles.length-1];
+   if(el){el.innerHTML=mentorMd(last.content);followAnswer();}
+  };
   try{
-   reply=await workerModule.mentorChatStream(turns,function(t){last.content=t;if(!pending){pending=true;requestAnimationFrame(paint);}});
+   answer=await workerModule.mentorChatStream(turns,function(t){last.content=t;if(!pending){pending=true;requestAnimationFrame(paint);}});
   }catch(streamErr){
    // 401/400 are real answers (no plan, bad input); anything else: try the non-streaming route once.
    if(streamErr&&(streamErr.status===401||streamErr.status===400))throw streamErr;
-   reply=await workerModule.mentorChat(turns);
+   answer=await workerModule.mentorChat(turns);
   }
-  last.content=reply||'Could not answer right now. Try again in a moment.';
- }catch(e){chatHistory[chatHistory.length-1].content=(e&&e.message)||'Could not answer right now. Try again in a moment.';}
- renderChatLog();btn.disabled=false;
+  ok=!!answer;
+ }catch(e){answer=e&&e.message;}
+ if(run!==chatRun)return; // "New chat" was tapped while waiting
+ last.content=answer||'Could not answer right now. Try again in a moment.';
+ last.answered=ok;
+ chatBusy=false;
+ renderChatLog();followAnswer();
+ var btn=document.getElementById('sendBtn');if(btn)btn.disabled=false;
 }
 
 /* ---------- swear-word filter (js/profanity.js) ---------- */

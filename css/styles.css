@@ -290,3 +290,16 @@
 .msg.bot{white-space:normal}
 /* long links and unbroken text must not push the page wider than the screen */
 .msg,.panel,.result-box{overflow-wrap:anywhere}
+/* mentor chat: the writing box stays above the bottom nav (57px high; #app has 84px of bottom padding) */
+#view-assistant{display:flex;flex-direction:column;min-height:calc(100vh - 158px - env(safe-area-inset-bottom));min-height:calc(100dvh - 158px - env(safe-area-inset-bottom));}
+.mentor-head{display:flex;align-items:center;gap:11px;margin-bottom:16px;}
+.mentor-title{flex:1;min-width:0;}
+.mentor-title h1{font-size:20px;font-weight:700;}
+.mentor-title span{display:block;margin-top:2px;}
+.chip.follow{color:var(--accent);background:var(--highlight-bg);border-color:var(--highlight-border);}
+#sugChips .chip{text-align:left;}
+.mentor-composer{position:sticky;bottom:calc(57px + env(safe-area-inset-bottom));z-index:10;margin:auto -16px -27px;padding:10px 16px 8px;background:var(--bg);border-top:1px solid var(--border);}
+.mentor-composer .hint{margin:0 0 8px;}
+.mentor-composer .hint:empty{display:none;}
+.mentor-composer textarea{resize:none;max-height:140px;}
+.mentor-note{margin:7px 0 0;font-size:11px;line-height:1.4;text-align:center;color:var(--text-muted);}
