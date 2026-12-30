@@ -262,6 +262,49 @@ async function test(name, fn) {
     }
   });
 
+  console.log('\n--- checklist, blocked people, hidden posts ---');
+
+  const mine = (data) => setDoc(doc(alice.firestore(), 'users/alice'), data, { merge: true });
+  await test('alice can save her checklist, blocked people and hidden posts', async () => {
+    await assertSucceeds(mine({ todos: [{ text: 'Call the shop', done: false }], blockedUsers: { bob: 'Bob' }, hiddenPosts: ['p1'] }));
+  });
+  await test('a checklist over 50 items is rejected', async () => { await assertFails(mine({ todos: Array(51).fill({ text: 'x', done: false }) })); });
+  await test('blockedUsers must be a map', async () => { await assertFails(mine({ blockedUsers: 'bob' })); });
+  await test('bob cannot see who alice blocked', async () => { await assertFails(getDoc(doc(bob.firestore(), 'users/alice'))); });
+
+  console.log('\n--- reports ---');
+
+  let rReply;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'posts/rp'), { authorId: 'bob', authorName: 'Bob', businessId: 'pod', milestone: 'x', text: 'bad post', cheers: {}, createdAt: now() });
+    await setDoc(doc(ctx.firestore(), 'posts/own'), { authorId: 'alice', authorName: 'Alice', businessId: 'pod', milestone: 'x', text: 'my post', cheers: {}, createdAt: now() });
+    rReply = 'rr';
+    await setDoc(doc(ctx.firestore(), 'posts/own/replies/rr'), { authorId: 'bob', authorName: 'Bob', text: 'bad reply', createdAt: now() });
+  });
+  const report = (id, over) => setDoc(doc(alice.firestore(), 'reports/' + id), Object.assign({
+    reporterId: 'alice', postId: 'rp', replyId: null, authorId: 'bob', text: 'bad post', reason: 'bullying', createdAt: now(),
+  }, over));
+  await test('a report with words that are not in the post is rejected', async () => { await assertFails(report('alice_rp', { text: 'something he never wrote' })); });
+  await test('a report naming the wrong author is rejected', async () => { await assertFails(report('alice_rp', { authorId: 'carol' })); });
+  await test('a report with an unknown reason is rejected', async () => { await assertFails(report('alice_rp', { reason: 'boring' })); });
+  await test('a report in someone else\'s name is rejected', async () => { await assertFails(report('carol_rp', { reporterId: 'carol' })); });
+  await test('a report about a post that does not exist is rejected', async () => { await assertFails(report('alice_nope', { postId: 'nope' })); });
+  await test('alice cannot report herself', async () => { await assertFails(report('alice_own', { postId: 'own', authorId: 'alice', text: 'my post' })); });
+  await test('alice can report bob\'s post', async () => { await assertSucceeds(report('alice_rp')); });
+  await test('alice cannot change a report or send it twice', async () => { await assertFails(report('alice_rp', { reason: 'scam' })); });
+  await test('alice can report bob\'s reply', async () => { await assertSucceeds(report('alice_' + rReply, { postId: 'own', replyId: rReply, text: 'bad reply' })); });
+  await test('signed-out visitors cannot report', async () => { await assertFails(setDoc(doc(anon.firestore(), 'reports/x_rp'), { reporterId: 'x' })); });
+  await test('bob cannot read or delete a report about him, or list reports', async () => {
+    await assertFails(getDoc(doc(bob.firestore(), 'reports/alice_rp')));
+    await assertFails(deleteDoc(doc(bob.firestore(), 'reports/alice_rp')));
+    await assertFails(getDocs(collection(bob.firestore(), 'reports')));
+  });
+  await test('alice can find and delete her own reports (export and account deletion)', async () => {
+    const snap = await assertSucceeds(getDocs(query(collection(alice.firestore(), 'reports'), where('reporterId', '==', 'alice'))));
+    assert.equal(snap.docs.length, 2);
+    for (const d of snap.docs) await assertSucceeds(deleteDoc(d.ref));
+  });
+
   console.log('\n--- leaderboard/{uid}_{businessId} ---');
 
   await test('alice can create her own leaderboard entry with the correct doc id', async () => {

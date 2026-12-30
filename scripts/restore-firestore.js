@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 const PROJECT_ID = 'launchpad-e6280';
-const TOP_LEVEL_COLLECTIONS = ['users', 'posts', 'leaderboard'];
+const TOP_LEVEL_COLLECTIONS = ['users', 'posts', 'leaderboard', 'reports'];
 
 const backupDir = process.argv[2];
 if (!backupDir) {

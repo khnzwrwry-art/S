@@ -129,6 +129,42 @@ export async function loadReminderPref() {
   return !!snap.data().dailyReminder;
 }
 
+/* ---------------- Checklist, blocked people, hidden posts (all in users/{uid}) ---------------- */
+
+export async function loadExtras() {
+  const user = auth.currentUser;
+  if (!user) return {};
+  const snap = await getDoc(doc(db, "users", user.uid));
+  const d = snap.exists() ? snap.data() : {};
+  return { todos: d.todos || [], blockedUsers: d.blockedUsers || {}, hiddenPosts: d.hiddenPosts || [] };
+}
+
+// field: "todos" | "blockedUsers" | "hiddenPosts". Replaces the whole field (a plain merge would
+// never remove a key from the blockedUsers map).
+export async function saveExtra(field, value) {
+  const user = auth.currentUser;
+  if (!user) return;
+  await setDoc(doc(db, "users", user.uid), { [field]: value }, { mergeFields: [field] });
+}
+
+/* ---------------- Reports ---------------- */
+
+// One report per person per post or reply. Read them in the Firebase console: Firestore > reports.
+// firestore.rules checks that text and authorId match the real post, so a report can't be faked.
+export async function reportContent({ postId, replyId, authorId, text, reason }) {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Not signed in");
+  await setDoc(doc(db, "reports", user.uid + "_" + (replyId || postId)), {
+    reporterId: user.uid,
+    postId,
+    replyId: replyId || null,
+    authorId,
+    text,
+    reason,
+    createdAt: serverTimestamp(),
+  });
+}
+
 /* ---------------- Terms agreement (replaces the old agreement doc) ---------------- */
 
 export async function saveAgreement(record) {
@@ -283,6 +319,13 @@ export async function deleteMyReplies() {
   for (const d of repliesSnap.docs) await deleteDocTagged(d.ref, d.data().authorId);
 }
 
+export async function deleteMyReports() {
+  const user = auth.currentUser;
+  if (!user) return;
+  const snap = await getDocs(query(collection(db, "reports"), where("reporterId", "==", user.uid)));
+  for (const d of snap.docs) await deleteDocTagged(d.ref, d.data().reporterId);
+}
+
 export async function deleteMyUserDoc() {
   const user = auth.currentUser;
   if (!user) return;
@@ -297,6 +340,7 @@ export async function exportMyData() {
   const userSnap = await getDoc(doc(db, "users", user.uid));
   const postsSnap = await getDocs(query(collection(db, "posts"), where("authorId", "==", user.uid)));
   const repliesSnap = await getDocs(query(collectionGroup(db, "replies"), where("authorId", "==", user.uid)));
+  const reportsSnap = await getDocs(query(collection(db, "reports"), where("reporterId", "==", user.uid)));
   return {
     exportedAt: new Date().toISOString(),
     account: {
@@ -307,6 +351,7 @@ export async function exportMyData() {
     profile: userSnap.exists() ? userSnap.data() : null,
     posts: postsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     replies: repliesSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    reports: reportsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
   };
 }
 

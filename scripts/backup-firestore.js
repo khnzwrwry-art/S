@@ -28,7 +28,7 @@ const os = require('os');
 
 const PROJECT_ID = 'launchpad-e6280';
 const OUT_ROOT = path.join(os.homedir(), 'startlet-firestore-backups');
-const TOP_LEVEL_COLLECTIONS = ['users', 'posts', 'leaderboard'];
+const TOP_LEVEL_COLLECTIONS = ['users', 'posts', 'leaderboard', 'reports'];
 
 if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
   console.error('Set GOOGLE_APPLICATION_CREDENTIALS to your service account key file path first.');

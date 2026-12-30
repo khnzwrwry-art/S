@@ -22,8 +22,15 @@ service cloud.firestore {
       allow read: if isSignedIn() && request.auth.uid == userId;
       allow create, update: if isSignedIn() && request.auth.uid == userId
         && request.resource.data.keys().hasOnly(
-             ['progress', 'agreement', 'lastActivity', 'lastActiveDate', 'streakCount', 'dailyReminder', 'updatedAt']
+             ['progress', 'agreement', 'lastActivity', 'lastActiveDate', 'streakCount', 'dailyReminder', 'updatedAt',
+              'todos', 'blockedUsers', 'hiddenPosts']
            )
+        && (!('todos' in request.resource.data)
+             || (request.resource.data.todos is list && request.resource.data.todos.size() <= 50))
+        && (!('blockedUsers' in request.resource.data)
+             || (request.resource.data.blockedUsers is map && request.resource.data.blockedUsers.size() <= 200))
+        && (!('hiddenPosts' in request.resource.data)
+             || (request.resource.data.hiddenPosts is list && request.resource.data.hiddenPosts.size() <= 300))
         && (!('progress' in request.resource.data) || request.resource.data.progress is map)
         && (!('agreement' in request.resource.data) || request.resource.data.agreement is map)
         && (!('lastActivity' in request.resource.data) || request.resource.data.lastActivity is map)
@@ -103,6 +110,31 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
       allow update: if false;
       allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+    }
+
+    // Reports about a post or reply: one per person per item, doc id == `${uid}_${postId or replyId}`.
+    // The app owner reads them in the Firebase console; users can only see and delete their own.
+    // The copied text and author must match the real post, so nobody can be framed with a fake quote.
+    match /reports/{reportId} {
+      function report() { return request.resource.data; }
+      function target() {
+        return report().replyId == null
+          ? get(/databases/$(database)/documents/posts/$(report().postId)).data
+          : get(/databases/$(database)/documents/posts/$(report().postId)/replies/$(report().replyId)).data;
+      }
+      allow create: if isSignedIn()
+        && report().keys().hasOnly(['reporterId', 'postId', 'replyId', 'authorId', 'text', 'reason', 'createdAt'])
+        && report().reporterId == request.auth.uid
+        && report().postId is string
+        && (report().replyId == null || report().replyId is string)
+        && reportId == request.auth.uid + '_' + (report().replyId == null ? report().postId : report().replyId)
+        && report().reason in ['swearing', 'bullying', 'sexual', 'scam', 'personal', 'other']
+        && report().createdAt == request.time
+        && report().authorId != request.auth.uid
+        && target().authorId == report().authorId
+        && target().text == report().text;
+      allow update: if false;
+      allow read, delete: if isSignedIn() && resource.data.reporterId == request.auth.uid;
     }
 
     // Leaderboard: one entry per user PER BUSINESS, doc id == `${uid}_${businessId}`.

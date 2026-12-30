@@ -25,6 +25,7 @@ export const PRIVACY_POLICY = [
        "We do not receive or store your Google password. " +
        "Usage data you create: which business-path steps you mark complete, your selected country, the fact and time " +
        "of your acceptance of these terms, posts you publish to the community feed, and any leaderboard entry you submit. " +
+       "Your personal checklist, the people you block, the posts you hide, and the reports you send about a post or reply. " +
        "Content you type into the AI mentor or AI content tool, which, together with the business path and chapter you are on when you use the mentor, is sent to Google's Gemini API to generate a response. " +
        "Photos you attach to a message to the AI mentor: sent to an AI provider (Google Gemini, or Cloudflare Workers AI " +
        "as an automatic fallback) so it can respond to what's in the photo. We do not store these photos ourselves. " +
@@ -59,6 +60,8 @@ export const PRIVACY_POLICY = [
   { t: "How long we keep it",
     d: "Account data and progress: for as long as your account exists. " +
        "Feed posts and leaderboard entries: until you delete them or your account. " +
+       "Reports you send: until you delete your account or we have dealt with them. A report includes a copy of the reported text, " +
+       "which we may keep while we review it even if the original is deleted. " +
        "AI conversations: not stored by us after the reply is returned; your provider (Google) may retain them " +
        "according to their own API terms. " +
        "Server logs: retained by our providers for a limited period for security purposes. " +
@@ -161,7 +164,8 @@ export const ACCEPTABLE_USE_POLICY = [
        "models. It is not affiliated with, endorsed by or sponsored by Google, Meta or Cloudflare." },
 
   { t: "Reporting a problem",
-    d: "If the AI tools produce anything inappropriate, or you see someone misusing Startlet, email support@startlet.app " +
+    d: "To report a post or reply in the community feed, use the Report option in the menu next to it. " +
+       "If the AI tools produce anything inappropriate, or you see someone misusing Startlet in another way, email support@startlet.app " +
        "with a short description of what happened. We review every report." },
 
   { t: "Changes to this policy",
@@ -176,7 +180,7 @@ export const COOKIE_POLICY = [
   { t: "Do we use cookies?",
     d: "We use only what is strictly necessary to make the service work. Specifically: " +
        "authentication tokens (set by Google Firebase so you stay signed in), and local browser storage " +
-       "used to remember your progress instantly while it syncs. " +
+       "used to remember your progress instantly while it syncs, and your answers to the 'Which business fits you?' questions. " +
        "We do not use advertising cookies, analytics cookies, social media pixels, or any tracking that follows you " +
        "across other websites." },
 

@@ -68,10 +68,10 @@ function saveProgress(){
 }
 function doneCount(id){return (progress[id]||[]).length;}
 let activeCat=null,activeTab='intro',selectedType=CONTENT_TYPES[0].id,chatHistory=[],quizAnswers={},chatAttachedImage=null;
-let lastActivity=null,streakCount=0,homeSearch='',homeCategoryFilter='all',openChapterIdx={},dailyReminderPref=false;
+let lastActivity=null,streakCount=0,lastActiveDate=null,homeSearch='',homeCategoryFilter='all',openChapterIdx={},dailyReminderPref=false;
 const CATEGORY_LABELS={online:'Online',services:'Services',creative:'Creative',food:'Food'};
 
-const VIEWS=['home','category','content','assistant','templates','editing','glossary','quiz','feed','leaderboard','legal','terms','aup','access','privacy','cookies','refunds','ages','visual','help','profile','deleteAccount','paywall'];
+const VIEWS=['home','category','done','content','assistant','templates','editing','glossary','quiz','feed','leaderboard','legal','terms','aup','access','privacy','cookies','refunds','ages','visual','help','profile','deleteAccount','paywall'];
 // Views reachable without being signed in and agreed — the legal/policy pages only,
 // so they can be read before signing up. Every other view requires appUnlocked.
 const PUBLIC_VIEWS=['terms','aup','privacy','cookies','refunds','access'];
@@ -108,7 +108,7 @@ function exitToGate(){
 
 /* ---------- bottom nav (redesign stage 1) ---------- */
 const BOTTOM_NAV=[
- {id:'businesses',label:'Businesses',icon:I.box,views:['home','category','quiz','ages'],go:function(){go('home');}},
+ {id:'businesses',label:'Businesses',icon:I.box,views:['home','category','done','quiz','ages'],go:function(){go('home');}},
  {id:'help',label:'Help',icon:I.help,views:['help','assistant','templates','content','editing','glossary','legal','terms','aup','access','privacy','cookies','refunds','visual'],go:function(){renderHelp();showView('help');}},
  {id:'feed',label:'Feed',icon:I.chat,views:['feed'],go:function(){renderFeed();showView('feed');}},
  {id:'leaderboard',label:'Leaderboard',icon:I.mega,views:['leaderboard'],go:function(){renderLeaderboard();showView('leaderboard');}},
@@ -204,24 +204,6 @@ function continueChapterInfo(bizId,chData){
  }
  return null;
 }
-function todaysStep(){
- var bizId=(lastActivity&&lastActivity.businessId)||DATA[0].id;
- var cat=DATA.find(function(c){return c.id===bizId;});
- if(!cat)return null;
- var chData=chaptersCache[cat.id];if(!chData)return null;
- var doneArr=progress[cat.id]||[],offset=0;
- for(var ci=0;ci<chData.chapters.length;ci++){
-  var ch=chData.chapters[ci];
-  for(var ii=0;ii<ch.checklist.length;ii++){
-   if(doneArr.indexOf(offset+ii)===-1){
-    return {cat:cat,chapter:ch,chapterIndex:ci,itemText:ch.checklist[ii],minutes:ch.estimatedMinutes};
-   }
-  }
-  offset+=ch.checklist.length;
- }
- return null;
-}
-
 async function syncRemoteProgress(){
  try{
   var remote=await firestoreModule.loadProgress();
@@ -234,17 +216,31 @@ async function syncRemoteProgress(){
 async function syncActivity(){
  try{
   var act=await firestoreModule.loadActivity();
-  if(act){lastActivity=act.lastActivity||null;streakCount=act.streakCount||0;}
+  if(act){lastActivity=act.lastActivity||null;streakCount=act.streakCount||0;lastActiveDate=act.lastActiveDate||null;}
  }catch(e){}
 }
 async function syncReminderPref(){
  try{dailyReminderPref=await firestoreModule.loadReminderPref();}catch(e){}
 }
+let todos=[],blockedUsers={},hiddenPosts=[];
+async function syncExtras(){
+ try{
+  var x=await firestoreModule.loadExtras();
+  todos=x.todos||[];blockedUsers=x.blockedUsers||{};hiddenPosts=x.hiddenPosts||[];
+ }catch(e){}
+}
+function saveExtra(field,value){
+ return loadFirestore().then(function(f){return f.saveExtra(field,value);}).catch(function(){});
+}
+// Streak days are UTC dates, the same as recordActivity() saves them.
+function utcDay(offset){return new Date(Date.now()+(offset||0)*864e5).toISOString().slice(0,10);}
+// The saved count only changes on the next activity, so a streak that has already lapsed is 0 here.
+function currentStreak(){return lastActiveDate&&lastActiveDate>=utcDay(-1)?streakCount:0;}
 async function trackActivity(businessId,chapterId,chapterTitle){
  if(!firestoreModule)return;
  try{
   var res=await firestoreModule.recordActivity({businessId:businessId,chapterId:chapterId,chapterTitle:chapterTitle});
-  if(res){lastActivity=res.lastActivity;streakCount=res.streakCount;}
+  if(res){lastActivity=res.lastActivity;streakCount=res.streakCount;lastActiveDate=res.lastActiveDate;}
  }catch(e){}
 }
 
@@ -261,13 +257,13 @@ async function initAuth(){
  }
  authModule.watchAuthState(async function(user){
   currentUser=user;
-  if(!user){appUnlocked=false;gateAgreeChecked=false;stopSubWatch();stopFeedWatch();stopLeaderboardWatch();document.getElementById('bottomNav').hidden=true;document.getElementById('profileCircle').hidden=true;document.getElementById('app').hidden=true;renderGate();document.getElementById('gate').hidden=false;openPendingHashView();return;}
+  if(!user){chatHistory=[];chatRun++;chatBusy=false;todos=[];blockedUsers={};hiddenPosts=[];lastActivity=null;streakCount=0;lastActiveDate=null;appUnlocked=false;gateAgreeChecked=false;stopSubWatch();stopFeedWatch();stopLeaderboardWatch();document.getElementById('bottomNav').hidden=true;document.getElementById('profileCircle').hidden=true;document.getElementById('app').hidden=true;renderGate();document.getElementById('gate').hidden=false;openPendingHashView();return;}
   var rec=null;
   try{
    await loadFirestore();
    rec=await firestoreModule.loadAgreement();
   }catch(e){}
-  if(rec){selectedCountry=rec.country||'';await syncRemoteProgress();await syncActivity();await syncReminderPref();enterApp();}
+  if(rec){selectedCountry=rec.country||'';await syncRemoteProgress();await syncActivity();await syncReminderPref();await syncExtras();enterApp();}
   else{appUnlocked=false;document.getElementById('app').hidden=true;renderGate();document.getElementById('gate').hidden=false;}
   openPendingHashView();
  });
@@ -334,7 +330,59 @@ function bindPublicLanding(){
   };
  });
 }
+// Signed-out visitors start with the three quiz questions and see their match before being asked to
+// sign in. Anyone who has used Startlet on this device goes straight to sign-in.
+let gateStage=null; // 'quiz' | 'match' | 'signin'
+function knownHere(){try{return localStorage.getItem('sg_known')==='1';}catch(e){return false;}}
+function setGateStage(stage){gateStage=stage;renderGate();window.scrollTo(0,0);}
+function gateShell(inner){
+ return '<div class="gate-quiz"><div class="gate-brand"><img src="icons/icon-192.png" alt=""><b>Startlet</b></div>'+inner+
+  '<p class="hint" style="text-align:center;margin-top:16px">Already have an account? <button type="button" class="link gate-link" id="gateSignIn">Sign in</button></p></div>'+publicLanding();
+}
+function renderGateQuiz(){
+ var qi=QUIZ.findIndex(function(q,i){return quizAnswers[i]===undefined;}),q=QUIZ[qi];
+ var g=document.getElementById('gate');
+ g.innerHTML=gateShell(
+  '<h1>Which business fits you?</h1><p class="muted-sm gate-sub">Learn to start a real business, step by step. First: '+QUIZ.length+' questions, 30 seconds, no sign-up.</p>'+
+  '<div class="quiz-bar" role="img" aria-label="Question '+(qi+1)+' of '+QUIZ.length+'">'+QUIZ.map(function(_,i){return '<i class="'+(i<=qi?'on':'')+'"></i>';}).join('')+'</div>'+
+  '<h2 class="gate-q" id="gateQ" tabindex="-1">'+q.q+'</h2>'+
+  q.opts.map(function(o,oi){return '<button type="button" class="quiz-opt gate-opt" data-o="'+oi+'">'+o.t+'</button>';}).join('')+
+  (qi?'<button type="button" class="link gate-link" id="gateBack">Back</button>':''));
+ g.querySelectorAll('.gate-opt').forEach(function(b){b.onclick=function(){
+  quizAnswers[qi]=parseInt(b.dataset.o,10);
+  if(quizComplete()){saveMatch();setGateStage('match');}
+  else{renderGate();var h=document.getElementById('gateQ');h.focus({preventScroll:true});}
+ };});
+ var back=document.getElementById('gateBack');
+ if(back)back.onclick=function(){delete quizAnswers[qi-1];renderGate();};
+}
+function renderGateMatch(){
+ var m=quizMatches(),top=m[0],g=document.getElementById('gate');
+ g.innerHTML=gateShell(
+  '<h1>'+esc(top.cat.name)+' fits you best</h1><p class="muted-sm gate-sub">'+top.cat.desc+'</p>'+
+  '<div class="panel highlight"><h4>Why this one</h4><p class="muted-sm">Because you said: "'+esc(top.reason)+'"</p></div>'+
+  '<div class="facts"><div class="fact"><span>Startup cost</span><b>'+top.cat.intro.cost+'</b></div><div class="fact"><span>Hours per week</span><b>'+top.cat.intro.time+'</b></div></div>'+
+  '<div class="panel"><h4>What you do first</h4><p class="muted-sm">'+top.cat.steps[0].title+'</p></div>'+
+  '<button type="button" class="btn-primary" id="gateStart">Start my 3-day free trial</button>'+
+  '<p class="hint" style="text-align:center">Then $4.99 a month or $29.99 a year. Cancel before the trial ends and you pay nothing.</p>'+
+  '<h2 class="gate-q" style="margin-top:22px">Also a good fit</h2>'+
+  m.slice(1).map(function(x){return '<div class="panel" style="display:flex;gap:12px;align-items:center"><span class="badge" style="background:'+x.cat.color+';flex-shrink:0">'+svg(x.cat.icon,19)+'</span><span><b>'+esc(x.cat.name)+'</b><br><span class="muted-sm">'+x.cat.desc+'</span></span></div>';}).join('')+
+  '<button type="button" class="link gate-link" id="gateRetake">Answer again</button>');
+ document.getElementById('gateStart').onclick=function(){setGateStage('signin');};
+ document.getElementById('gateRetake').onclick=function(){quizAnswers={};setGateStage('quiz');};
+}
 function renderGate(){
+ if(currentUser||accountDeletedMessage||!authModule)gateStage='signin';
+ else if(!gateStage)gateStage=knownHere()?'signin':'quiz';
+ if(gateStage==='match'&&!quizComplete())gateStage='quiz';
+ if(gateStage==='quiz'&&quizComplete())gateStage='match';
+ if(gateStage!=='signin'){
+  if(gateStage==='quiz')renderGateQuiz();else renderGateMatch();
+  bindPublicLanding();
+  document.getElementById('gateSignIn').onclick=function(){setGateStage('signin');};
+  return;
+ }
+ var match=savedMatch();
  var g=document.getElementById('gate');
  var deletedLine = accountDeletedMessage ?
   '<p class="hint" style="margin-bottom:14px;text-align:center;color:var(--danger)">Your account has been deleted.</p>' : '';
@@ -348,6 +396,7 @@ function renderGate(){
   '<p style="text-align:center;color:var(--text-muted);font-size:14px;margin:0 0 22px">Start a real business, one step at a time.</p>'+
   deletedLine+
   signedInLine+
+  (match?'<p class="hint" style="margin:0 0 16px;text-align:center">Your match, <b>'+esc(match.name)+'</b>, is waiting for you.</p>':'')+
   '<label class="field-label" for="gateCountry">Your country <span style="color:#E0A020">*</span></label>'+
   '<select id="gateCountry">'+countryOptions()+'</select>'+
   (currentUser ? '' :
@@ -396,6 +445,7 @@ function renderGate(){
    await syncRemoteProgress();
    await syncActivity();
    await syncReminderPref();
+   await syncExtras();
    enterApp();
   }catch(e){
    hint.textContent='Could not save — check your connection and try again.';
@@ -405,6 +455,7 @@ function renderGate(){
 }
 function enterApp(){
  appUnlocked=true;
+ try{localStorage.setItem('sg_known','1');}catch(e){}
  document.getElementById('gate').hidden=true;
  document.getElementById('app').hidden=false;
  renderBottomNav();
@@ -619,38 +670,82 @@ function progressStripHtml(cat){
  return '<button class="progress-strip" data-cat="'+cat.id+'"><svg width="46" height="46" viewBox="0 0 46 46" role="img" aria-label="'+pct+' percent complete for '+esc(cat.name)+'"><circle cx="23" cy="23" r="19" fill="none" stroke="var(--progress-track)" stroke-width="5"/><circle cx="23" cy="23" r="19" fill="none" stroke="'+cat.color+'" stroke-width="5" stroke-dasharray="'+C+'" stroke-dashoffset="'+(C*(1-pct/100))+'" stroke-linecap="round" transform="rotate(-90 23 23)"/></svg>'+
  '<div class="info"><b>'+esc(cat.name)+' — '+pct+'%</b><span>'+label+'</span></div></button>';
 }
-function renderHome(){
- var started=startedBusinesses();
- var progressSectionHtml=started.length?
-  ('<h2 class="section-label">Your progress</h2>'+started.map(progressStripHtml).join('')):'';
-
- var continueCat=null,continueInfo=null;
- if(lastActivity&&lastActivity.businessId){
-  continueCat=DATA.find(function(c){return c.id===lastActivity.businessId;});
-  if(continueCat){var chd=chaptersCache[continueCat.id];continueInfo=chd?continueChapterInfo(continueCat.id,chd):null;}
+// Opens a business on its steps, at the given chapter.
+function goToChapter(cat,ci){
+ activeTab='steps';openCategory(cat.id);
+ openChapterIdx={};openChapterIdx[ci]=true;renderCategory();
+ var el=document.querySelector('.step[data-idx="'+ci+'"]');
+ if(el)setTimeout(function(){smoothScrollTo(el);},50);
+}
+// The one thing to do now. Returns {cat, html, go}: continue a chapter, start the quiz match, or take the quiz.
+function homeMainCard(){
+ var cat=DATA.find(function(c){return lastActivity&&c.id===lastActivity.businessId;})||startedBusinesses()[0];
+ var openQuiz=function(){renderQuiz();showView('quiz');};
+ if(cat){
+  var chData=chaptersCache[cat.id],info=continueChapterInfo(cat.id,chData);
+  if(chData&&!info)return {cat:cat,go:function(){smoothScrollTo(document.getElementById('bizPaths'));},html:
+   '<h4 class="main-title">You finished every chapter of '+esc(cat.name)+' 🎉</h4><p>Keep it running, or add a second business.</p><button class="btn-primary" id="mainGo">See the other paths</button>'};
+  var t=totalStepsFor(cat),pct=t?Math.min(100,Math.round(doneCount(cat.id)/t*100)):0,C=2*Math.PI*27,item='';
+  if(info){
+   var start=chapterFlatStart(chData,info.index),done=progress[cat.id]||[];
+   item=info.chapter.checklist.find(function(_,i){return done.indexOf(start+i)===-1;})||'';
+  }
+  return {cat:cat,minutes:info&&info.chapter.estimatedMinutes,go:function(){if(info)goToChapter(cat,info.index);else{activeTab='steps';openCategory(cat.id);}},html:
+   '<div class="main-top"><svg width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="'+pct+' percent done"><circle cx="32" cy="32" r="27" fill="none" stroke="#3a3b41" stroke-width="7"/><circle cx="32" cy="32" r="27" fill="none" stroke="#FF6B4A" stroke-width="7" stroke-linecap="round" stroke-dasharray="'+C+'" stroke-dashoffset="'+(C*(1-pct/100))+'" transform="rotate(-90 32 32)"/><text x="32" y="37" text-anchor="middle" font-size="15" font-weight="700" fill="#fff">'+pct+'%</text></svg>'+
+   '<div><p>'+esc(cat.name)+(info?' · Chapter '+(info.index+1)+' of '+chData.chapters.length:'')+'</p><h4 class="main-title">'+esc(info?info.chapter.title:'Pick up where you left off')+'</h4></div></div>'+
+   (item?'<div class="main-next"><b>Next to check off</b>'+esc(item)+'</div>':'')+
+   '<button class="btn-primary" id="mainGo">Continue</button>'};
  }
- var continueCardHtml=(continueCat&&continueInfo)?
-  '<button class="dark-card" id="continueCard"><h4>Continue where you left off</h4>'+
-  '<p>'+esc(continueCat.name)+' — Chapter '+(continueInfo.index+1)+': '+esc(continueInfo.chapter.title)+'</p></button>':'';
-
- var streakCardHtml=streakCount>0?
-  '<div class="panel highlight"><h4>'+streakCount+'-day streak</h4><p class="muted-sm">Keep it going today — check off one thing in any business.</p></div>':'';
-
- var step=todaysStep();
- var stepCardHtml=step?
-  '<button class="panel accent" id="todayStepCard" style="text-align:left;width:100%;cursor:pointer">'+
-  '<h4>Today\'s step'+(step.minutes?' · ~'+step.minutes+' min':'')+'</h4>'+
-  '<p class="muted-sm">'+esc(step.cat.name)+' — '+esc(step.itemText)+'</p></button>':'';
+ var match=savedMatch();
+ if(match)return {cat:null,go:function(){activeTab='intro';openCategory(match.id);},other:openQuiz,html:
+  '<p>Your best match</p><h4 class="main-title">'+esc(match.name)+'</h4><p style="margin:6px 0 16px">'+match.desc+'</p><button class="btn-primary" id="mainGo">Start with this one</button><button class="main-other" id="mainOther">See my other matches</button>'};
+ return {cat:null,go:openQuiz,html:
+  '<h4 class="main-title">Which business fits you?</h4><p style="margin:6px 0 16px">Three quick questions, 30 seconds.</p><button class="btn-primary" id="mainGo">Find my business</button>'};
+}
+// Monday to Sunday of this week, with the days of the current streak lit.
+function streakWeekHtml(){
+ var n=currentStreak(),today=utcDay(),dow=(new Date(today+'T00:00:00Z').getUTCDay()+6)%7;
+ var first=n?new Date(Date.parse(lastActiveDate+'T00:00:00Z')-(n-1)*864e5).toISOString().slice(0,10):null;
+ var doneToday=lastActiveDate===today;
+ return '<div class="panel"><div class="streak-top"><b>'+(n?n+'-day streak':'Start a streak today')+'</b><span class="muted-xs">'+(doneToday?'Done for today':'Check off one thing today')+'</span></div><div class="streak-week">'+
+  ['M','T','W','T','F','S','S'].map(function(l,i){
+   var d=utcDay(i-dow),on=n&&d>=first&&d<=lastActiveDate;
+   return '<div><i class="'+(on?'on':d===today?'today':'')+'">'+(on?'🔥':'')+'</i><span class="muted-xs">'+l+'</span></div>';}).join('')+'</div></div>';
+}
+function todosHtml(){
+ if(!todos.length)return '';
+ return '<div class="panel"><div class="streak-top"><b>My checklist</b>'+(todos.some(function(t){return t.done;})?'<button type="button" class="link gate-link" id="todoClear">Clear done</button>':'')+'</div>'+
+  todos.map(function(t,i){return '<div class="check-row"><button type="button" class="check-btn '+(t.done?'done':'')+'" data-todo="'+i+'" role="checkbox" aria-checked="'+!!t.done+'" aria-label="'+esc(t.text)+'" style="'+(t.done?'background:var(--accent);border-color:var(--accent)':'')+'">'+svg('<path d="M20 6L9 17l-5-5"/>',16)+'</button><span class="'+(t.done?'done':'')+'">'+esc(t.text)+'</span></div>';}).join('')+'</div>';
+}
+function renderTodos(){
+ var el=document.getElementById('homeTodos');if(!el)return;
+ el.innerHTML=todosHtml();
+ el.querySelectorAll('[data-todo]').forEach(function(b){b.onclick=function(){
+  var t=todos[parseInt(b.dataset.todo,10)];t.done=!t.done;saveExtra('todos',todos);renderTodos();};});
+ var c=document.getElementById('todoClear');
+ if(c)c.onclick=function(){todos=todos.filter(function(t){return !t.done;});saveExtra('todos',todos);renderTodos();};
+}
+function renderHome(){
+ var main=homeMainCard(),others=startedBusinesses().filter(function(c){return c!==main.cat;});
+ var name=currentUser&&currentUser.displayName&&!findProfanity(currentUser.displayName)?currentUser.displayName.trim().split(/\s+/)[0]:'';
+ var hero=main.cat?
+  '<div class="hero"><h1>'+(name?'Hi '+esc(name)+', r':'R')+'eady for '+(main.minutes?main.minutes+' minutes?':'the next step?')+'</h1></div>':
+  '<div class="hero"><svg class="hero-motif" width="120" height="70" viewBox="0 0 120 70" aria-hidden="true"><circle cx="18" cy="14" r="5" fill="#FF6B4A" opacity=".55"/><circle cx="46" cy="6" r="3.5" fill="#F4B740" opacity=".55"/><circle cx="78" cy="16" r="4.5" fill="#2FB6A6" opacity=".5"/><circle cx="102" cy="30" r="3" fill="#9B8AFB" opacity=".5"/><path d="M4 40 Q60 10 116 44" fill="none" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="3 5"/></svg><h1>From idea to your first business</h1><p>Ten real paths, each with a full explanation before you start, clear steps, the platforms to sign up to, and an AI tool for every stage.</p></div>';
+ var legalHtml='<div class="panel warn" id="legalCard" style="cursor:pointer"><h4>Read this before you start</h4><p class="muted-sm">Age limits, parental consent, tax, copyright and how not to get scammed. The legal groundwork for anyone starting a business under 18.</p></div>';
 
  document.getElementById('view-home').innerHTML=
- '<div class="hero"><svg class="hero-motif" width="120" height="70" viewBox="0 0 120 70" aria-hidden="true"><circle cx="18" cy="14" r="5" fill="#FF6B4A" opacity=".55"/><circle cx="46" cy="6" r="3.5" fill="#F4B740" opacity=".55"/><circle cx="78" cy="16" r="4.5" fill="#2FB6A6" opacity=".5"/><circle cx="102" cy="30" r="3" fill="#9B8AFB" opacity=".5"/><path d="M4 40 Q60 10 116 44" fill="none" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="3 5"/></svg><h1>From idea to your first business</h1><p>Ten real paths, each with a full explanation before you start, clear steps, the platforms to sign up to, and an AI tool for every stage.</p></div>'+
- progressSectionHtml+
- continueCardHtml+streakCardHtml+stepCardHtml+
- '<div class="panel warn" id="legalCard" style="cursor:pointer"><h4>Read this before you start</h4><p class="muted-sm">Age limits, parental consent, tax, copyright and how not to get scammed. The legal groundwork for anyone starting a business under 18.</p></div>'+
- '<button class="tile" data-go="quiz" style="width:100%;margin-bottom:6px"><span class="g" style="background:#FF6B4A">'+svg(I.compass,19)+'</span><span><b>Which business fits me?</b><span>Three quick questions, matched to you</span></span></button>'+
- '<h2 class="section-label">Tools</h2>'+
- '<div class="nav-tiles">'+toolTilesHTML()+'</div>'+
- '<h2 class="section-label">Business paths</h2>'+
+ hero+
+ '<div class="dark-card main-card" id="mainCard">'+main.html+'</div>'+
+ (main.cat?streakWeekHtml():legalHtml)+
+ '<div id="homeTodos"></div>'+
+ (others.length?'<h2 class="section-label">Your other businesses</h2>'+others.map(progressStripHtml).join(''):'')+
+ '<h2 class="section-label">Stuck?</h2>'+
+ '<div class="nav-tiles">'+toolTilesHTML(['assistant','content'])+'</div>'+
+ '<h2 class="section-label">More tools</h2>'+
+ '<div class="nav-tiles">'+toolTilesHTML(TOOL_TILES.map(function(t){return t.k;}).filter(function(k){return k!=='assistant'&&k!=='content';}))+'</div>'+
+ (main.cat?'<div style="height:12px"></div>'+legalHtml:'')+
+ '<button class="tile" data-go="quiz" style="width:100%;margin:12px 0 6px"><span class="g" style="background:#FF6B4A">'+svg(I.compass,19)+'</span><span><b>Which business fits me?</b><span>Three quick questions, matched to you</span></span></button>'+
+ '<h2 class="section-label" id="bizPaths">Business paths</h2>'+
  '<label class="field-label" for="homeSearchInput">Search business paths</label>'+
  '<input type="text" id="homeSearchInput" placeholder="Search by name or description..." value="'+esc(homeSearch)+'">'+
  '<div class="chip-row" id="homeCatChips"></div>'+
@@ -658,16 +753,15 @@ function renderHome(){
  footerLinksHTML()+
  copyrightNotice();
 
+ document.getElementById('mainGo').onclick=main.go;
+ var other=document.getElementById('mainOther');if(other)other.onclick=main.other;
  document.getElementById('legalCard').onclick=function(){renderLegal();showView('legal');};
  bindFooterLinks(document.getElementById('view-home'));
  bindToolTiles();
+ renderTodos();
  renderHomeCatChips();
  renderBusinessGrid();
  document.getElementById('homeSearchInput').oninput=function(e){homeSearch=e.target.value;renderBusinessGrid();};
- var cc=document.getElementById('continueCard');
- if(cc)cc.onclick=function(){activeTab='steps';openCategory(continueCat.id);};
- var sc=document.getElementById('todayStepCard');
- if(sc)sc.onclick=function(){activeTab='steps';openCategory(step.cat.id);};
  document.querySelectorAll('.progress-strip[data-cat]').forEach(function(el){el.onclick=function(){activeTab='steps';openCategory(el.dataset.cat);};});
 }
 function renderHelp(){
@@ -715,7 +809,7 @@ function renderProfile(){
   '<select id="profileCountry">'+countryOptions()+'</select>'+
   '<p class="hint" id="profileCountryHint"></p></div>'+
  '<div class="panel"><h4>Your streak</h4>'+
-  '<p class="muted-sm">'+(streakCount>0?streakCount+'-day streak. Keep checking things off to grow it.':'No streak yet — check off one step in any business to start one.')+'</p></div>'+
+  '<p class="muted-sm">'+(currentStreak()?currentStreak()+'-day streak. Keep checking things off to grow it.':'No streak yet — check off one step in any business to start one.')+'</p></div>'+
  '<div class="panel"><h4>Badges</h4>'+
   '<div class="chip-row">'+computeBadges().map(function(b){
    return '<span class="chip'+(b.unlocked?' active':'')+'" style="'+(b.unlocked?'':'opacity:.5')+'">'+esc(b.label)+(b.unlocked?'':' (locked)')+'</span>';
@@ -724,6 +818,7 @@ function renderProfile(){
   '<label class="agree"><input type="checkbox" id="reminderToggle" '+(dailyReminderPref?'checked':'')+'>'+
   '<span>Remind me once a day to check in. This only saves your preference for now — Startlet does not send notifications yet.</span></label>'+
   '<p class="hint" id="reminderHint"></p></div>'+
+ '<div id="profileBlocked"></div>'+
  '<div class="panel"><h4>Your data</h4>'+
   '<p class="muted-sm">Download a copy of everything Startlet stores about you — your profile, progress, feed posts, replies and leaderboard entries — as a single file.</p>'+
   '<button class="btn-ghost full" id="profileDownloadData">Download my data</button>'+
@@ -786,6 +881,7 @@ function renderProfile(){
    hint.textContent='Download started.';
   }catch(e){hint.textContent='Could not prepare your download — try again.';}
  };
+ renderBlockedList();
  document.getElementById('profileDeleteAccount').onclick=function(){renderDeleteAccount();showView('deleteAccount');};
  var ms=document.getElementById('profileManageSub');
  if(ms)ms.onclick=async function(){
@@ -796,6 +892,14 @@ function renderProfile(){
  var st=document.getElementById('profileStartTrial');
  if(st)st.onclick=function(){renderPaywall();showView('paywall');};
  bindFooterLinks(document.getElementById('view-profile'));
+}
+
+function renderBlockedList(){
+ var el=document.getElementById('profileBlocked');if(!el)return;
+ var ids=Object.keys(blockedUsers);
+ el.innerHTML=ids.length?'<div class="panel"><h4>Blocked people</h4><p class="muted-sm" style="margin-bottom:10px">You don\'t see their posts, replies or leaderboard entries.</p>'+
+  ids.map(function(id){return '<div class="blocked-row"><span>'+esc(safeDisplayName(blockedUsers[id]))+'</span><button type="button" class="pill" data-unblock="'+esc(id)+'">Unblock</button></div>';}).join('')+'</div>':'';
+ el.querySelectorAll('[data-unblock]').forEach(function(b){b.onclick=function(){delete blockedUsers[b.dataset.unblock];saveExtra('blockedUsers',blockedUsers);renderBlockedList();};});
 }
 
 /* ---------- account deletion ---------- */
@@ -852,6 +956,9 @@ async function runAccountDeletion(){
   step='deleting your replies';
   hint.textContent='Deleting your replies...';
   await firestoreModule.deleteMyReplies();
+  step='deleting your reports';
+  hint.textContent='Deleting your reports...';
+  await firestoreModule.deleteMyReports();
   step='deleting your profile';
   hint.textContent='Deleting your profile...';
   await firestoreModule.deleteMyUserDoc();
@@ -1077,9 +1184,9 @@ function bindCategory(){
     var nextEl=document.querySelector('.step[data-idx="'+nextCi+'"]');
     if(nextEl){
      nextEl.classList.add('open');
-     setTimeout(function(){nextEl.scrollIntoView({behavior:'smooth',block:'start'});},50);
     }
    }
+   renderDone(cat,chData,ci);showView('done');
   };
  });
  document.querySelectorAll('[data-ask-chapter]').forEach(function(el){
@@ -1091,6 +1198,61 @@ function bindCategory(){
   };
  });
  document.querySelectorAll('[data-ask]').forEach(function(el){el.onclick=function(){var s=cat.steps[parseInt(el.dataset.ask,10)];renderAssistant('I am doing '+cat.name+', on the step "'+s.title+'". Walk me through exactly how to do it.');showView('assistant');};});
+}
+
+/* ---------- chapter finished ---------- */
+function renderDone(cat,chData,ci){
+ var total=chData.chapters.length,left=total-chaptersDoneCount(cat.id),next=continueChapterInfo(cat.id,chData);
+ var colors=['#FF6B4A','#F4B740','#2FB6A6','#6C7BD1','#EF6FA0'],bits='';
+ for(var i=0;i<28;i++)bits+='<i style="left:'+(i*3.6)+'%;background:'+colors[i%5]+';animation-delay:'+((i*7)%10)/10+'s"></i>';
+ document.getElementById('view-done').innerHTML=
+ '<div class="confetti" aria-hidden="true">'+bits+'</div>'+
+ '<div class="done-head"><h1>'+(left?'Chapter '+(ci+1)+' done!':'You finished '+esc(cat.name)+'!')+'</h1>'+
+  '<p class="muted-sm">'+(left?left+(left===1?' chapter':' chapters')+' to go. You are '+Math.round((total-left)/total*100)+'% of the way there.':'All '+total+' chapters are done. That is a real achievement.')+'</p></div>'+
+ '<img class="share-card" id="shareCard" alt="'+esc('Card: I just finished chapter '+(ci+1)+' of '+cat.name+', '+chData.chapters[ci].title)+'" hidden>'+
+ (next?'<button class="btn-primary" id="doneNext">Start chapter '+(next.index+1)+'</button>':'<button class="btn-primary" id="doneNext">Back to home</button>')+
+ '<button class="btn-ghost full" id="doneShare" disabled>Share my card</button>'+
+ '<button class="btn-ghost full" id="doneBack">Back to the chapter</button>'+
+ '<p class="hint" id="doneHint">The card doesn\'t show your name.</p>';
+ document.getElementById('doneNext').onclick=function(){if(next)goToChapter(cat,next.index);else go('home');};
+ document.getElementById('doneBack').onclick=function(){goToChapter(cat,ci);};
+ // Made ahead of the tap: phones only allow sharing straight from a tap.
+ makeShareCard(cat,ci,chData.chapters[ci].title).then(function(blob){
+  var img=document.getElementById('shareCard'),btn=document.getElementById('doneShare');
+  if(!img||!blob)return;
+  var url=URL.createObjectURL(blob);
+  img.src=url;img.hidden=false;btn.disabled=false;
+  btn.onclick=async function(){
+   var file=new File([blob],'startlet-chapter-'+(ci+1)+'.png',{type:'image/png'});
+   if(navigator.canShare&&navigator.canShare({files:[file]})){
+    try{await navigator.share({files:[file]});}catch(e){}
+    return;
+   }
+   var a=document.createElement('a');a.href=url;a.download=file.name;document.body.appendChild(a);a.click();a.remove();
+   document.getElementById('doneHint').textContent='Card saved to your downloads.';
+  };
+ }).catch(function(){var b=document.getElementById('doneShare');if(b)b.hidden=true;});
+}
+async function makeShareCard(cat,ci,title){
+ var head='"Bricolage Grotesque",sans-serif',text='"DM Sans",sans-serif';
+ try{await Promise.all([document.fonts.load('700 80px '+head),document.fonts.load('600 40px '+text)]);}catch(e){}
+ var logo=new Image();logo.src='icons/icon-192.png';
+ try{await logo.decode();}catch(e){logo=null;}
+ var c=document.createElement('canvas');c.width=1080;c.height=1080;
+ var x=c.getContext('2d'),g=x.createLinearGradient(0,0,1080,1080);
+ g.addColorStop(0,'#9A3412');g.addColorStop(.6,'#C2410C');g.addColorStop(1,'#E8622F');
+ x.fillStyle=g;x.fillRect(0,0,1080,1080);
+ if(logo){x.save();x.beginPath();x.roundRect?x.roundRect(80,80,96,96,26):x.rect(80,80,96,96);x.clip();x.drawImage(logo,80,80,96,96);x.restore();}
+ x.fillStyle='#fff';x.font='700 52px '+head;x.fillText('Startlet',200,146);
+ var lines=[],line='';x.font='700 92px '+head;
+ title.split(' ').forEach(function(w){var t=line?line+' '+w:w;if(x.measureText(t).width>920&&line){lines.push(line);line=w;}else line=t;});
+ lines.push(line);
+ var y=900-lines.length*102;
+ x.font='600 42px '+text;x.fillText('I just finished chapter '+(ci+1)+' of '+cat.name,80,y-34);
+ x.font='700 92px '+head;lines.forEach(function(l,i){x.fillText(l,80,y+68+i*102);});
+ var n=currentStreak();
+ x.font='700 42px '+text;x.fillText((n>1?'🔥 '+n+'-day streak  ·  ':'')+'startlet.app',80,1000);
+ return new Promise(function(res){c.toBlob(res,'image/png');});
 }
 
 /* ---------- ages ---------- */
@@ -1311,7 +1473,8 @@ function renderQuiz(){
   smoothScrollTo(document.querySelectorAll('.quiz-q')[QUIZ.findIndex(function(q,qi){return quizAnswers[qi]===undefined;})]);
  };
 }
-function renderQuizResult(){
+// The three best businesses for the current answers: [{cat, label, reason}], best first.
+function quizMatches(){
  var scores={},why={};
  QUIZ.forEach(function(q,qi){
   var opt=q.opts[quizAnswers[qi]],s=opt.s;
@@ -1320,12 +1483,22 @@ function renderQuizResult(){
    if(!why[k]||s[k]>why[k].value)why[k]={value:s[k],text:opt.t};
   });
  });
- var ranked=Object.keys(scores).sort(function(a,b){return scores[b]-scores[a];}).slice(0,3);
- document.getElementById('quizResult').innerHTML='<h2 class="section-label">Your matches</h2>'+ranked.map(function(id,i){
-  var c=DATA.find(function(x){return x.id===id;});
-  var reason=why[id]?why[id].text:'';
-  return '<button class="card" data-cat="'+id+'" style="margin-bottom:9px"><span class="card-row"><span class="badge" style="background:'+c.color+'">'+svg(c.icon,19)+'</span><span class="age-tag">'+QUIZ_MATCH_LABELS[i]+'</span></span>'+
-  '<span><h3>'+c.name+'</h3><p>'+c.desc+'</p>'+(reason?'<p class="muted-xs" style="margin-top:4px">Because you said: "'+esc(reason)+'"</p>':'')+'</span></button>';}).join('');
+ return Object.keys(scores).sort(function(a,b){return scores[b]-scores[a];}).slice(0,3).map(function(id,i){
+  return {cat:DATA.find(function(x){return x.id===id;}),label:QUIZ_MATCH_LABELS[i],reason:why[id]?why[id].text:''};
+ });
+}
+// The best match is kept on this device so that it is still there after sign-in and checkout.
+function saveMatch(){try{localStorage.setItem('sg_match',quizMatches()[0].cat.id);}catch(e){}}
+function savedMatch(){
+ var id=null;try{id=localStorage.getItem('sg_match');}catch(e){}
+ return DATA.find(function(c){return c.id===id;})||null;
+}
+function renderQuizResult(){
+ saveMatch();
+ document.getElementById('quizResult').innerHTML='<h2 class="section-label">Your matches</h2>'+quizMatches().map(function(m){
+  var c=m.cat;
+  return '<button class="card" data-cat="'+c.id+'" style="margin-bottom:9px"><span class="card-row"><span class="badge" style="background:'+c.color+'">'+svg(c.icon,19)+'</span><span class="age-tag">'+m.label+'</span></span>'+
+  '<span><h3>'+c.name+'</h3><p>'+c.desc+'</p>'+(m.reason?'<p class="muted-xs" style="margin-top:4px">Because you said: "'+esc(m.reason)+'"</p>':'')+'</span></button>';}).join('');
  document.querySelectorAll('#quizResult .card').forEach(function(el){el.onclick=function(){activeTab='intro';openCategory(el.dataset.cat);};});
 }
 
@@ -1433,7 +1606,7 @@ function mentorContext(){
  var cat=DATA.find(function(c){return c.id===id;})||startedBusinesses()[0];
  if(!cat)return null;
  var info=continueChapterInfo(cat.id,chaptersCache[cat.id]);
- return {name:cat.name,number:info?info.index+1:null,title:info?info.chapter.title:''};
+ return {id:cat.id,name:cat.name,number:info?info.index+1:null,title:info?info.chapter.title:''};
 }
 function mentorStarters(){
  var c=mentorContext(),own=[];
@@ -1537,6 +1710,11 @@ function followAnswer(){
  var by=Math.min(Math.max(last.bottom,end.bottom)+12-box.getBoundingClientRect().top,last.top-14);
  if(by>0)window.scrollBy(0,by);
 }
+const MAX_TODOS=30;
+// The list lines of a mentor answer as plain text (at most 6), ready for the checklist.
+function answerSteps(t){
+ return String(t||'').split('\n').map(function(l){var m=l.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);return m?m[1].replace(/\*+/g,'').trim().slice(0,200):'';}).filter(Boolean).slice(0,6);
+}
 function renderChatLog(){
  var log=document.getElementById('chatLog');if(!log)return;
  log.innerHTML=chatHistory.map(function(m){
@@ -1550,6 +1728,18 @@ function renderChatLog(){
  if(fc){
   fc.innerHTML=(last&&last.answered)?MENTOR_FOLLOWUPS.map(function(t){return '<button type="button" class="chip follow">'+t+'</button>';}).join(''):'';
   bindAskChips('followChips');
+  var items=last&&last.answered?answerSteps(last.content):[];
+  if(items.length){
+   var add=document.createElement('button');add.type='button';add.className='pill';add.id='addTodos';
+   add.textContent=last.added?'✓ Added to your home page':'✓ Add to my checklist';add.disabled=!!last.added;
+   add.onclick=function(){
+    var fresh=items.filter(function(t){return !todos.some(function(x){return x.text===t;});});
+    if(todos.length+fresh.length>MAX_TODOS){document.getElementById('photoErrorHint').textContent='Your checklist is full. Clear some items on the home page first.';return;}
+    todos=todos.concat(fresh.map(function(t){return {text:t,done:false};}));
+    saveExtra('todos',todos);last.added=true;add.disabled=true;add.textContent='✓ Added to your home page';
+   };
+   fc.appendChild(add);
+  }
  }
 }
 const MENTOR_MAX_CHARS=2000,MENTOR_MAX_TURNS=11;
@@ -1625,7 +1815,7 @@ function blockSwearing(text,hint){
 }
 
 /* ---------- feed ---------- */
-let feedPosts=[],feedFilter='all',feedSearch='',feedSort='new',feedLoaded=false,feedUnsub=null,editingPostId=null;
+let feedPosts=[],feedFilter='all',feedSearch='',feedView='new',feedToolsOpen=false,composerOpen=false,feedMenu=null,feedNote=null,feedLoaded=false,feedUnsub=null,editingPostId=null;
 let openReplies={},repliesCache={},replyUnsubs={};
 function stopFeedWatch(){
  if(feedUnsub){try{feedUnsub();}catch(e){}feedUnsub=null;}
@@ -1645,21 +1835,100 @@ async function startFeedWatch(){
   if(el)el.innerHTML='<p class="hint">The feed is not available right now. Try again later.</p>';
  }
 }
+const ADVICE_MILESTONE=MILESTONES[MILESTONES.length-1]; // 'Stuck — need advice'
 function renderFeed(){
+ feedMenu=null;feedNote=null;
  document.getElementById('view-feed').innerHTML=
- '<div class="hero"><h1 class="sm">Community feed</h1><p>What other people are building right now. Share progress, ask when you are stuck, and see that getting stuck is normal.</p></div>'+
- '<div class="panel warn"><p class="muted-sm">'+esc(consentNotice('feedPost','Posts are visible to everyone using the app. Never post your full name, phone number, address or payment details.'))+'</p></div>'+
+ '<div class="hero" style="margin-bottom:14px"><h1 class="sm">Community feed</h1></div>'+
  '<div id="composer"></div>'+
- '<h2 class="section-label">Filter</h2>'+
+ '<div class="chip-row" id="feedViews"></div>'+
+ '<div id="feedTools">'+
  '<label class="field-label" for="feedSearch">Search posts</label>'+
  '<input type="text" id="feedSearch" placeholder="Search the feed..." value="'+esc(feedSearch)+'">'+
- '<div class="chip-row" id="feedChips"></div>'+
- '<div class="chip-row"><button class="chip '+(feedSort==='new'?'active':'')+'" data-sort="new">Newest</button><button class="chip '+(feedSort==='top'?'active':'')+'" data-sort="top">Most cheered</button></div>'+
+ '<div class="chip-row" id="feedChips"></div></div>'+
+ '<div id="feedNote" role="status"></div>'+
  '<div id="feedList"><p class="hint">Loading the feed...</p></div>';
- renderComposer();renderFeedChips();renderFeedList();
+ renderComposer();renderFeedViews();renderFeedChips();renderFeedList();
  document.getElementById('feedSearch').oninput=function(e){feedSearch=e.target.value;renderFeedList();};
- document.querySelectorAll('[data-sort]').forEach(function(c){c.onclick=function(){feedSort=c.dataset.sort;renderFeed();};});
  startFeedWatch();
+}
+function renderFeedViews(){
+ var c=mentorContext(),el=document.getElementById('feedViews');
+ var views=[['new','Newest'],['top','Most cheered'],['advice','Need advice']].concat(c?[['mine','My business']]:[]);
+ if(feedView==='mine'&&!c)feedView='new';
+ el.innerHTML=views.map(function(v){return '<button type="button" class="chip '+(feedView===v[0]?'active':'')+'" data-view="'+v[0]+'">'+v[1]+'</button>';}).join('')+
+  '<button type="button" class="chip" id="feedToolsBtn" aria-expanded="'+feedToolsOpen+'">Search &amp; filter</button>';
+ document.getElementById('feedTools').hidden=!feedToolsOpen;
+ el.querySelectorAll('[data-view]').forEach(function(b){b.onclick=function(){feedView=b.dataset.view;renderFeedViews();renderFeedList();};});
+ // Closing the panel also clears it, so nothing is filtered by a setting you can't see.
+ document.getElementById('feedToolsBtn').onclick=function(){
+  feedToolsOpen=!feedToolsOpen;
+  if(!feedToolsOpen){feedSearch='';feedFilter='all';document.getElementById('feedSearch').value='';renderFeedChips();renderFeedList();}
+  renderFeedViews();
+ };
+}
+
+/* ---------- feed safety: hide, block, report ---------- */
+const REPORT_REASONS=[['swearing','Swearing or insults'],['bullying','Bullying or threats'],['sexual','Sexual content'],['scam','Scam or spam'],['personal','Shares personal details'],['other','Something else']];
+function isBlocked(uid){return Object.prototype.hasOwnProperty.call(blockedUsers,uid);}
+function visibleToMe(x){return !isBlocked(x.authorId)&&hiddenPosts.indexOf(x._id)===-1;}
+function shownReplies(postId){return (repliesCache[postId]||[]).filter(visibleToMe);}
+function hideItem(id){if(hiddenPosts.indexOf(id)===-1){hiddenPosts=hiddenPosts.concat(id).slice(-300);saveExtra('hiddenPosts',hiddenPosts);}}
+function refreshFeed(){feedMenu=null;renderFeedNote();renderFeedList();}
+function renderFeedNote(){
+ var el=document.getElementById('feedNote');if(!el)return;
+ el.innerHTML=feedNote?'<div class="panel highlight feed-note"><span>'+esc(feedNote.text)+'</span>'+(feedNote.undo?'<button type="button" class="link gate-link" id="feedUndo">Undo</button>':'')+'</div>':'';
+ var u=document.getElementById('feedUndo');
+ if(u)u.onclick=function(){var f=feedNote.undo;feedNote=null;f();refreshFeed();};
+}
+// The menu under a post or reply. feedMenu = {id, reasons} for the open one.
+function safetyMenuHtml(x){
+ if(!feedMenu||feedMenu.id!==x._id)return '';
+ if(feedMenu.reasons)return '<div class="safety-menu"><b>What is wrong with it?</b>'+REPORT_REASONS.map(function(r){return '<button type="button" data-reason="'+r[0]+'">'+r[1]+'</button>';}).join('')+'<p class="hint" id="reportHint">Only the Startlet team sees your report, not the person who wrote this.</p></div>';
+ return '<div class="safety-menu"><button type="button" data-safety="hide">Hide this '+(feedMenu.postId?'reply':'post')+'</button><button type="button" data-safety="block">Block '+esc(safeDisplayName(x.authorName))+'</button><button type="button" class="danger" data-safety="report">Report to Startlet</button></div>';
+}
+function menuButtonHtml(x,postId){
+ var open=!!feedMenu&&feedMenu.id===x._id;
+ return '<button type="button" class="pill dots" data-menu="'+esc(x._id)+'" data-menu-post="'+esc(postId||'')+'" aria-expanded="'+open+'" aria-label="Hide, block or report">•••</button>';
+}
+function bindSafety(root){
+ root.querySelectorAll('[data-menu]').forEach(function(b){b.onclick=function(){
+  var same=feedMenu&&feedMenu.id===b.dataset.menu;
+  feedMenu=same?null:{id:b.dataset.menu,postId:b.dataset.menuPost||null};renderFeedList();};});
+ root.querySelectorAll('[data-safety]').forEach(function(b){b.onclick=function(){
+  var x=feedMenuItem();if(!x)return;
+  if(b.dataset.safety==='report'){feedMenu.reasons=true;renderFeedList();return;}
+  if(b.dataset.safety==='hide'){
+   hideItem(x._id);
+   feedNote={text:'Hidden.',undo:function(){hiddenPosts=hiddenPosts.filter(function(i){return i!==x._id;});saveExtra('hiddenPosts',hiddenPosts);}};
+  }else{
+   if(Object.keys(blockedUsers).length>=200){feedNote={text:'You have blocked the most people you can. Unblock someone in Profile first.'};refreshFeed();return;}
+   blockedUsers[x.authorId]=safeDisplayName(x.authorName);saveExtra('blockedUsers',blockedUsers);
+   feedNote={text:'Blocked '+safeDisplayName(x.authorName)+'. You can unblock them in Profile.',undo:function(){delete blockedUsers[x.authorId];saveExtra('blockedUsers',blockedUsers);}};
+  }
+  refreshFeed();scrollNoteIntoView();};});
+ root.querySelectorAll('[data-reason]').forEach(function(b){b.onclick=function(){sendReport(b.dataset.reason);};});
+}
+function scrollNoteIntoView(){var n=document.getElementById('feedNote');if(n&&n.getBoundingClientRect().top<0)n.scrollIntoView({block:'center'});}
+function feedMenuItem(){
+ if(!feedMenu)return null;
+ var list=feedMenu.postId?(repliesCache[feedMenu.postId]||[]):feedPosts;
+ return list.find(function(x){return x._id===feedMenu.id;})||null;
+}
+async function sendReport(reason){
+ var x=feedMenuItem(),postId=feedMenu&&feedMenu.postId;if(!x)return;
+ document.querySelectorAll('[data-reason]').forEach(function(b){b.disabled=true;});
+ try{
+  await loadFirestore();
+  await firestoreModule.reportContent({postId:postId||x._id,replyId:postId?x._id:null,authorId:x.authorId,text:x.text,reason:reason});
+ }catch(e){
+  document.querySelectorAll('[data-reason]').forEach(function(b){b.disabled=false;});
+  var h=document.getElementById('reportHint');if(h)h.textContent='Could not send the report. Try again, or email '+SUPPORT_EMAIL+'.';
+  return;
+ }
+ hideItem(x._id);
+ feedNote={text:'Thanks for telling us. We will look at it, and you won\'t see it anymore.'};
+ refreshFeed();scrollNoteIntoView();
 }
 function renderFeedChips(){
  var el=document.getElementById('feedChips');
@@ -1668,12 +1937,21 @@ function renderFeedChips(){
  el.querySelectorAll('[data-f]').forEach(function(c){c.onclick=function(){feedFilter=c.dataset.f;renderFeedChips();renderFeedList();};});
 }
 function renderComposer(){
+ if(!composerOpen){
+  document.getElementById('composer').innerHTML='<button type="button" class="panel composer-closed" id="composerOpen"><span class="profile-circle">'+esc((currentUser&&currentUser.displayName||'?').trim().charAt(0).toUpperCase())+'</span><span class="muted-sm">What worked this week?</span><span class="composer-cta">Post</span></button>';
+  document.getElementById('composerOpen').onclick=function(){composerOpen=true;renderComposer();document.getElementById('postText').focus();};
+  return;
+ }
  document.getElementById('composer').innerHTML=
- '<div class="panel"><h4>Share your progress</h4>'+
+ '<div class="panel"><div class="streak-top"><b>Share your progress</b><button type="button" class="link gate-link" id="composerClose">Close</button></div>'+
+ '<p class="muted-sm" style="margin-bottom:14px">'+esc(consentNotice('feedPost','Posts are visible to everyone using the app. Never post your full name, phone number, address or payment details.'))+'</p>'+
  '<label class="field-label" for="postBiz">Business type</label><select id="postBiz">'+DATA.map(function(c){return '<option value="'+c.id+'">'+c.name+'</option>';}).join('')+'</select>'+
  '<label class="field-label" for="postMilestone">Milestone</label><select id="postMilestone">'+MILESTONES.map(function(m){return '<option>'+m+'</option>';}).join('')+'</select>'+
  '<label class="field-label" for="postText">What happened</label><textarea id="postText" placeholder="What worked this week, what did not, and where you are stuck"></textarea>'+
  '<button class="btn-primary" id="postBtn">Post to the feed</button><p class="hint" id="postHint"></p></div>';
+ document.getElementById('composerClose').onclick=function(){composerOpen=false;renderComposer();};
+ var mine=lastActivity&&DATA.find(function(c){return c.id===lastActivity.businessId;});
+ if(mine)document.getElementById('postBiz').value=mine.id;
  document.getElementById('postBtn').onclick=submitPost;
 }
 async function submitPost(){
@@ -1689,7 +1967,8 @@ async function submitPost(){
    milestone:document.getElementById('postMilestone').value,
    text:text
   });
-  document.getElementById('postText').value='';hint.textContent='Posted.';
+  composerOpen=false;renderComposer();
+  feedNote={text:'Posted.'};renderFeedNote();return;
  }catch(e){hint.textContent='Posting failed, try again.';}
  btn.disabled=false;
 }
@@ -1697,45 +1976,53 @@ function cheerCount(p){return p.cheers?Object.keys(p.cheers).length:0;}
 function renderFeedList(){
  var el=document.getElementById('feedList');if(!el)return;
  if(!feedLoaded){el.innerHTML='<p class="hint">Loading the feed...</p>';return;}
- var q=feedSearch.trim().toLowerCase();
+ var q=feedSearch.trim().toLowerCase(),mine=mentorContext(),mineId=mine&&mine.id;
  var list=feedPosts.filter(function(p){
+  if(!visibleToMe(p))return false;
   if(feedFilter!=='all'&&p.businessId!==feedFilter)return false;
+  if(feedView==='advice'&&p.milestone!==ADVICE_MILESTONE)return false;
+  if(feedView==='mine'&&p.businessId!==mineId)return false;
   if(q&&(String(p.text)+' '+String(p.milestone)).toLowerCase().indexOf(q)===-1)return false;
   return true;});
- if(feedSort==='top')list=list.slice().sort(function(a,b){return cheerCount(b)-cheerCount(a);});
- if(!list.length){el.innerHTML='<p class="hint">No posts here yet. Be the first.</p>';return;}
+ if(feedView==='top')list=list.slice().sort(function(a,b){return cheerCount(b)-cheerCount(a);});
+ if(!list.length){el.innerHTML='<p class="hint">'+(feedPosts.length?'Nothing to show here right now.':'No posts here yet. Be the first.')+'</p>';return;}
+ var drafts={};el.querySelectorAll('textarea').forEach(function(t){drafts[t.id]=t.value;});
  el.innerHTML=list.map(function(p){
   var cat=DATA.find(function(c){return c.id===p.businessId;})||{name:'General',color:'#6C7BD1'};
   var nm=safeDisplayName(p.authorName);
   var cheered=p.cheers&&currentUser&&p.cheers[currentUser.uid];
   var isAuthor=currentUser&&p.authorId===currentUser.uid;
   var isEditing=editingPostId===p._id;
-  var rc=repliesCache[p._id];
-  var replyLabel=rc?('Replies ('+rc.length+')'):'Replies';
+  var pid=esc(p._id);
+  var replyLabel=repliesCache[p._id]?('Replies ('+shownReplies(p._id).length+')'):'Replies';
   var bodyHtml=isEditing?
-   ('<textarea id="editPostInput-'+p._id+'">'+esc(p.text)+'</textarea>'+
-    '<p class="hint" id="editPostHint-'+p._id+'"></p>'+
-    '<div class="row-links"><button type="button" class="btn-ghost" data-save-post="'+p._id+'">Save</button>'+
-    '<button type="button" class="btn-ghost" data-cancel-edit-post="'+p._id+'">Cancel</button></div>')
+   ('<textarea id="editPostInput-'+pid+'">'+esc(p.text)+'</textarea>'+
+    '<p class="hint" id="editPostHint-'+pid+'"></p>'+
+    '<div class="row-links"><button type="button" class="btn-ghost" data-save-post="'+pid+'">Save</button>'+
+    '<button type="button" class="btn-ghost" data-cancel-edit-post="'+pid+'">Cancel</button></div>')
    :('<p style="font-size:14px;margin:0 0 10px">'+esc(maskProfanity(p.text))+'</p>');
   var authorLineHtml=esc(nm)+(isAuthor&&!isEditing?
-   ' · <span class="link" data-edit-post="'+p._id+'" role="button" tabindex="0">Edit</span>'+
-   ' · <span class="link" data-delete-post="'+p._id+'" role="button" tabindex="0">Delete</span>':'');
+   ' · <span class="link" data-edit-post="'+pid+'" role="button" tabindex="0">Edit</span>'+
+   ' · <span class="link" data-delete-post="'+pid+'" role="button" tabindex="0">Delete</span>':'');
   return '<div class="panel"><div class="post-top">'+
   '<span class="post-tag" style="background:'+cat.color+'">'+cat.name+'</span>'+
   '<span class="muted-xs">'+esc(p.milestone||'')+'</span>'+
   '<span class="muted-xs ml">'+timeAgo(p.createdAt)+'</span></div>'+
   bodyHtml+
-  '<div class="post-foot"><span class="muted-xs">'+authorLineHtml+'</span>'+
-  '<button class="pill cheer '+(cheered?'on':'')+'" data-cheer="'+p._id+'">🔥 '+cheerCount(p)+'</button></div>'+
-  '<button type="button" class="pill" style="margin-top:8px" data-toggle-replies="'+p._id+'">'+replyLabel+'</button>'+
-  '<div class="reply-thread" id="replyThread-'+p._id+'" '+(openReplies[p._id]?'':'hidden')+'>'+
-   '<div id="replyList-'+p._id+'"></div>'+
-   (currentUser?('<div class="reply-compose"><textarea id="replyInput-'+p._id+'" placeholder="Write a reply..."></textarea>'+
-   '<button type="button" class="btn-ghost" data-send-reply="'+p._id+'">Reply</button></div>'+
-   '<p class="hint" id="replyHint-'+p._id+'"></p>'):'')+
+  '<div class="post-foot"><span class="muted-xs">'+authorLineHtml+'</span><span class="post-actions">'+
+  '<button class="pill cheer '+(cheered?'on':'')+'" data-cheer="'+pid+'" aria-label="Cheer">🔥 '+cheerCount(p)+'</button>'+
+  '<button type="button" class="pill" data-toggle-replies="'+pid+'">'+replyLabel+'</button>'+
+  (isAuthor?'':menuButtonHtml(p))+'</span></div>'+
+  safetyMenuHtml(p)+
+  '<div class="reply-thread" id="replyThread-'+pid+'" '+(openReplies[p._id]?'':'hidden')+'>'+
+   '<div id="replyList-'+pid+'"></div>'+
+   (currentUser?('<div class="reply-compose"><textarea id="replyInput-'+pid+'" placeholder="Write a reply..."></textarea>'+
+   '<button type="button" class="btn-ghost" data-send-reply="'+pid+'">Reply</button></div>'+
+   '<p class="hint" id="replyHint-'+pid+'"></p>'):'')+
   '</div></div>';
  }).join('');
+ el.querySelectorAll('textarea').forEach(function(t){if(drafts[t.id]!==undefined)t.value=drafts[t.id];});
+ bindSafety(el);
  el.querySelectorAll('[data-cheer]').forEach(function(b){b.onclick=function(){cheer(b.dataset.cheer);};});
  el.querySelectorAll('[data-toggle-replies]').forEach(function(b){b.onclick=function(){toggleReplies(b.dataset.toggleReplies);};});
  el.querySelectorAll('[data-send-reply]').forEach(function(b){b.onclick=function(){submitReply(b.dataset.sendReply);};});
@@ -1775,7 +2062,7 @@ function toggleReplies(postId){
     repliesCache[postId]=replies;
     renderReplyList(postId);
     var pill=document.querySelector('[data-toggle-replies="'+postId+'"]');
-    if(pill)pill.textContent='Replies ('+replies.length+')';
+    if(pill)pill.textContent='Replies ('+shownReplies(postId).length+')';
    });
   }).catch(function(){
    repliesCache[postId]=null;
@@ -1789,14 +2076,16 @@ function renderReplyList(postId){
  var list=repliesCache[postId];
  if(list===undefined){el.innerHTML='<p class="hint">Loading replies...</p>';return;}
  if(list===null){el.innerHTML='<p class="hint">Replies are not available right now.</p>';return;}
+ list=shownReplies(postId);
  if(!list.length){el.innerHTML='<p class="hint">No replies yet.</p>';return;}
  el.innerHTML=list.map(function(r){
   var mine=currentUser&&r.authorId===currentUser.uid;
   return '<div class="reply-row"><b>'+esc(safeDisplayName(r.authorName))+'</b><span>'+esc(maskProfanity(r.text))+'</span>'+
   '<span class="muted-xs">'+timeAgo(r.createdAt)+'</span>'+
-  (mine?'<span class="link" data-delete-reply="'+postId+'|'+r._id+'" role="button" tabindex="0">Delete</span>':'')+
-  '</div>';
+  (mine?'<span class="link" data-delete-reply="'+esc(postId+'|'+r._id)+'" role="button" tabindex="0">Delete</span>':menuButtonHtml(r,postId))+
+  safetyMenuHtml(r)+'</div>';
  }).join('');
+ bindSafety(el);
  el.querySelectorAll('[data-delete-reply]').forEach(function(b){
   b.onclick=async function(){
    var parts=b.dataset.deleteReply.split('|');
@@ -1893,6 +2182,7 @@ function renderLeaderboardList(){
  if(!leaderboardEntries.length){el.innerHTML='<p class="hint">No entries yet. Be the first.</p>';return;}
  var q=leaderboardSearch.trim().toLowerCase();
  var list=leaderboardEntries.filter(function(e){
+  if(isBlocked(e.ownerId))return false;
   return !q||(String(e.businessName||'')+' '+String(e.displayName||'')).toLowerCase().indexOf(q)>-1;
  });
  if(!list.length){el.innerHTML='<p class="hint">No entries match your search.</p>';return;}
