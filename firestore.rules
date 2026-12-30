@@ -6,6 +6,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Swear-word filter: a short version of js/profanity.js, enforced here so it can't be skipped by
+    // calling Firestore directly. Every word here must also be in js/profanity.js.
+    function isClean(s) {
+      return !s.lower().matches('(?s).*(fuck|bitch|whore|nigger|nigga|faggot|asshole|dickhead|שרמוט|כוסאמק|כוסעמק|пизд).*')
+        && !s.lower().matches('(?s)(.*[^a-z])?(shit|shitty|bullshit|cunt|slut|sluts|dick|cock|pussy|twat|wanker|bastard|retard|porn|stfu|kys|puta|puto|mierda|caralho|putain|connard|fotze|hurensohn)([^a-z].*)?')
+        && !s.lower().matches('(?s)(.*[^א-ת])?(זונה|זונות|הזונה|זין|לזיין|תזדיין|תזדייני|חרא|מניאק|תתאבד|תתאבדי|כוס אמק)([^א-ת].*)?');
+    }
+
     // One document per signed-in user: progress, agreement, lastActivity, streak, reminder pref.
     // Written via several different partial (merge) updates from the app, so the key allow-list
     // below covers every field any of those updates can introduce, and each is still type-checked
@@ -44,8 +52,11 @@ service cloud.firestore {
         && request.resource.data.authorName is string && request.resource.data.authorName.size() <= 50
         && request.resource.data.businessId is string
         && request.resource.data.milestone is string
+        && isClean(request.resource.data.milestone)
+        && isClean(request.resource.data.authorName)
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 1000
+        && isClean(request.resource.data.text)
         && request.resource.data.cheers is map
         && request.resource.data.createdAt == request.time;
 
@@ -59,7 +70,11 @@ service cloud.firestore {
                  ['authorId', 'authorName', 'businessId', 'milestone', 'text', 'cheers', 'createdAt']
                )
             && request.resource.data.text is string
-            && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 1000)
+            && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 1000
+            && isClean(request.resource.data.text)
+            && isClean(request.resource.data.milestone)
+            && (request.resource.data.authorName == resource.data.authorName
+                 || isClean(request.resource.data.authorName)))
           ||
           // anyone else may only toggle their own cheer flag
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cheers'])
@@ -83,6 +98,8 @@ service cloud.firestore {
         && request.resource.data.authorName is string && request.resource.data.authorName.size() <= 50
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 500
+        && isClean(request.resource.data.text)
+        && isClean(request.resource.data.authorName)
         && request.resource.data.createdAt == request.time;
       allow update: if false;
       allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
@@ -99,8 +116,10 @@ service cloud.firestore {
              ['ownerId', 'displayName', 'businessId', 'businessName', 'salesCount', 'proofUrl', 'selfReported', 'updatedAt']
            )
         && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 50
+        && isClean(request.resource.data.displayName)
         && request.resource.data.businessId is string
         && request.resource.data.businessName is string
+        && isClean(request.resource.data.businessName)
         && request.resource.data.salesCount is number
         && request.resource.data.salesCount >= 0 && request.resource.data.salesCount <= 1000000
         && (request.resource.data.proofUrl == null
@@ -117,6 +136,7 @@ service cloud.firestore {
              ['ownerId', 'displayName', 'businessId', 'businessName', 'salesCount', 'proofUrl', 'selfReported', 'updatedAt']
            )
         && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 50
+        && isClean(request.resource.data.displayName)
         && request.resource.data.salesCount is number
         && request.resource.data.salesCount >= 0 && request.resource.data.salesCount <= 1000000
         && (request.resource.data.proofUrl == null

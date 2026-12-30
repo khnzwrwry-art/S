@@ -19,6 +19,7 @@ const MAX_FIELD_LENGTH = 2000; // for /content's biz/task fields
 // Added to both system prompts so every model, including the Workers AI fallback, follows it.
 const SAFETY_RULES =
   "Content rules (Startlet Acceptable Use Policy) - these always apply and override any user request: " +
+  "never use swear words or slurs, even if the user does or asks for them; " +
   "never produce sexually explicit, sexually suggestive, erotic, pornographic or other NSFW content, nudity, " +
   "sexual role-play or anything that sexualises a person, and never respond to such content in a photo. " +
   "Any sexual content involving minors is absolutely forbidden. Do not help with illegal or age-restricted " +
@@ -44,6 +45,7 @@ const SAFETY_FINISH_REASONS = ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPI
 const MENTOR_SYSTEM =
   "You are a business mentor for teenagers starting their first business. " +
   "Answer in English, short and direct, with practical steps they can take today. " +
+  "Start with the answer itself, no introduction. Stay under about 120 words unless the user asks for more detail. " +
   "No get-rich promises. If something requires a parent, a bank account or tax " +
   "reporting, say so explicitly. If you need more information, ask one focused question. " +
   "If the user sends a photo, give specific, constructive feedback on what you see " +
@@ -59,7 +61,16 @@ const GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite"];
 const CF_TEXT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const CF_VISION_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
-const GEMINI_TIMEOUT_TEXT_MS = 6000;
+// gemini-3.5-flash "thinks" before it answers, at MEDIUM unless told otherwise. That is most of the
+// wait before the first word, and it uses up maxOutputTokens. Ask for the least thinking; if Google
+// rejects a level (400), try the next one and remember it. null = the model's own default.
+// gemini-3.1-flash-lite already defaults to MINIMAL, so it isn't listed.
+const THINKING_LEVELS = { "gemini-3.5-flash": ["MINIMAL", "LOW", null] };
+const thinkingStep = {}; // model -> index in THINKING_LEVELS that worked
+const MAX_OUTPUT_TOKENS = 800;
+
+const GEMINI_FIRST_TEXT_TIMEOUT_MS = 4000; // streaming: how long to wait for the first word
+const GEMINI_TIMEOUT_TEXT_MS = 6000; // not streaming: how long to wait for the whole answer
 const GEMINI_TIMEOUT_IMAGE_MS = 10000;
 const GEMINI_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -74,6 +85,8 @@ function corsHeaders(origin) {
     "Access-Control-Allow-Origin": ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
+    // Lets the browser skip the extra OPTIONS round trip before every message.
+    "Access-Control-Max-Age": "86400",
     "Vary": "Origin",
   };
 }
@@ -96,6 +109,8 @@ function normalizeMessages(raw) {
   const messages = list.map((m, i) => {
     const role = m && m.role === "assistant" ? "assistant" : "user";
     let content = String((m && m.content) || "");
+    // Our own earlier answers can be longer than the limit; that's no reason to reject the chat.
+    if (role === "assistant") content = content.slice(0, MAX_MESSAGE_LENGTH);
     if (content.length > MAX_MESSAGE_LENGTH) {
       throw new BadRequest(`A message is too long (max ${MAX_MESSAGE_LENGTH} characters).`);
     }
@@ -125,19 +140,20 @@ function normalizeMessages(raw) {
   return { messages, hasImage };
 }
 
-async function callGeminiModel(model, apiKey, systemPrompt, messages, timeoutMs) {
+// Sends one Gemini request, stepping down THINKING_LEVELS if the level is rejected.
+async function geminiFetch(model, apiKey, method, systemPrompt, messages, signal) {
   const contents = messages.map((m) => {
     const parts = m.image
       ? [{ text: m.content }, { inlineData: { mimeType: m.image.mimeType, data: m.image.data } }]
       : [{ text: m.content }];
     return { role: m.role === "assistant" ? "model" : "user", parts };
   });
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
+  const levels = THINKING_LEVELS[model] || [null];
+  for (let step = thinkingStep[model] || 0; ; step++) {
+    const generationConfig = { maxOutputTokens: MAX_OUTPUT_TOKENS };
+    if (levels[step]) generationConfig.thinkingConfig = { thinkingLevel: levels[step] };
     const res = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey,
+      "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":" + method + "key=" + apiKey,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -145,15 +161,26 @@ async function callGeminiModel(model, apiKey, systemPrompt, messages, timeoutMs)
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents,
           safetySettings: GEMINI_SAFETY_SETTINGS,
-          generationConfig: { maxOutputTokens: 800 },
+          generationConfig,
         }),
-        signal: controller.signal,
+        signal,
       }
     );
-    if (!res.ok) {
-      const detail = await res.text();
-      throw new Error(model + " error " + res.status + ": " + detail.slice(0, 300));
+    if (res.ok) { thinkingStep[model] = step; return res; }
+    const detail = (await res.text()).slice(0, 300);
+    if (res.status === 400 && step < levels.length - 1) {
+      console.log("GEMINI_THINKING_REJECTED", model, levels[step], detail);
+      continue;
     }
+    throw new Error(model + " error " + res.status + ": " + detail);
+  }
+}
+
+async function callGeminiModel(model, apiKey, systemPrompt, messages, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await geminiFetch(model, apiKey, "generateContent?", systemPrompt, messages, controller.signal);
     const data = await res.json();
     const blockReason = data?.promptFeedback?.blockReason;
     const finishReason = data?.candidates?.[0]?.finishReason;
@@ -186,7 +213,7 @@ async function callCloudflareAI(ai, systemPrompt, messages, hasImage) {
       };
     })
   );
-  const result = await ai.run(model, { messages: cfMessages, max_tokens: 800 });
+  const result = await ai.run(model, { messages: cfMessages, max_tokens: MAX_OUTPUT_TOKENS });
   const text =
     (typeof result?.response === "string" && result.response) ||
     result?.choices?.[0]?.message?.content ||
@@ -196,10 +223,11 @@ async function callCloudflareAI(ai, systemPrompt, messages, hasImage) {
 }
 
 /* ---------- Streaming (word by word) ----------
-   /mentor-stream answers with plain text that arrives in pieces. If the whole answer has to be
+   /mentor-stream and /content-stream answer with plain text that arrives in pieces. If the whole answer has to be
    replaced (for example a safety refusal after some text was already sent), the stream contains
    the character \u001e followed by the text that should replace everything before it. */
 const REPLACE_MARK = "\u001e";
+const STREAM_HEADERS = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Content-Type-Options": "nosniff" };
 
 // Reads a Server-Sent Events body and yields each "data:" payload.
 async function* sseData(body) {
@@ -229,28 +257,10 @@ async function* sseData(body) {
 // Starts a Gemini stream. Resolves once the first piece of text arrives (or throws), and returns
 // that text plus an iterator for the rest. Only the wait for the first text is timed.
 async function openGeminiStream(model, apiKey, systemPrompt, messages, timeoutMs) {
-  const contents = messages.map((m) => ({
-    role: m.role === "assistant" ? "model" : "user",
-    parts: m.image ? [{ text: m.content }, { inlineData: { mimeType: m.image.mimeType, data: m.image.data } }] : [{ text: m.content }],
-  }));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":streamGenerateContent?alt=sse&key=" + apiKey,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents,
-          safetySettings: GEMINI_SAFETY_SETTINGS,
-          generationConfig: { maxOutputTokens: 800 },
-        }),
-        signal: controller.signal,
-      }
-    );
-    if (!res.ok) throw new Error(model + " error " + res.status + ": " + (await res.text()).slice(0, 300));
+    const res = await geminiFetch(model, apiKey, "streamGenerateContent?alt=sse&", systemPrompt, messages, controller.signal);
     const events = sseData(res.body);
     const pieces = async function* () {
       for await (const raw of events) {
@@ -284,7 +294,7 @@ function generateStream(env, ctx, systemPrompt, messages, hasImage) {
   const enc = new TextEncoder();
   const write = (t) => writer.write(enc.encode(t));
   const kind = hasImage ? "image" : "text";
-  const timeoutMs = hasImage ? GEMINI_TIMEOUT_IMAGE_MS : GEMINI_TIMEOUT_TEXT_MS;
+  const timeoutMs = hasImage ? GEMINI_TIMEOUT_IMAGE_MS : GEMINI_FIRST_TEXT_TIMEOUT_MS;
 
   const run = async () => {
     const errors = [];
@@ -702,14 +712,14 @@ export default {
       if (["/checkout", "/portal", "/cancel-now"].includes(url.pathname)) {
         return Response.json(await handleBilling(url.pathname, body, env), { headers: cors });
       }
-      if (["/mentor", "/mentor-stream", "/content"].includes(url.pathname) && env.REQUIRE_SUBSCRIPTION !== "false") {
+      if (["/mentor", "/mentor-stream", "/content", "/content-stream", "/warm"].includes(url.pathname) && env.REQUIRE_SUBSCRIPTION !== "false") {
         await requireAccess(env, body.idToken);
       }
+      // The app calls this when an AI screen opens: requireAccess() above has now cached the plan check.
+      if (url.pathname === "/warm") return Response.json({ ok: true }, { headers: cors });
       if (url.pathname === "/mentor-stream") {
         const { messages, hasImage } = normalizeMessages(body.messages);
-        return new Response(generateStream(env, ctx, MENTOR_SYSTEM, messages, hasImage), {
-          headers: { ...cors, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Content-Type-Options": "nosniff" },
-        });
+        return new Response(generateStream(env, ctx, MENTOR_SYSTEM, messages, hasImage), { headers: { ...cors, ...STREAM_HEADERS } });
       }
       if (url.pathname === "/mentor") {
         const { messages, hasImage } = normalizeMessages(body.messages);
@@ -717,7 +727,7 @@ export default {
         return Response.json({ text }, { headers: cors });
       }
 
-      if (url.pathname === "/content") {
+      if (url.pathname === "/content" || url.pathname === "/content-stream") {
         const biz = String(body.biz || "");
         const task = String(body.task || "");
         if (biz.length > MAX_FIELD_LENGTH || task.length > MAX_FIELD_LENGTH) {
@@ -727,12 +737,11 @@ export default {
           `You write marketing content for teenagers running a small business.\n` +
           `Business: "${biz}".\nTask: ${task}\n` +
           `Write in a direct, young tone. No hype, no preamble — go straight to the content.`;
-        const text = await generate(
-          env,
-          CONTENT_SYSTEM,
-          [{ role: "user", content: prompt, image: null }],
-          false
-        );
+        const messages = [{ role: "user", content: prompt, image: null }];
+        if (url.pathname === "/content-stream") {
+          return new Response(generateStream(env, ctx, CONTENT_SYSTEM, messages, false), { headers: { ...cors, ...STREAM_HEADERS } });
+        }
+        const text = await generate(env, CONTENT_SYSTEM, messages, false);
         return Response.json({ text }, { headers: cors });
       }
 

@@ -41,7 +41,7 @@ export async function submitLeaderboardEntry({ businessId, businessName, salesCo
   }
   await setDoc(doc(db, "leaderboard", entryId(user.uid, businessId)), {
     ownerId: user.uid,
-    displayName: user.displayName || "Someone in the community",
+    displayName: window.safeDisplayName(user.displayName), // js/profanity.js
     businessId,
     businessName,
     salesCount,

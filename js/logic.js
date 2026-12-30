@@ -752,6 +752,7 @@ function renderProfile(){
   var name=document.getElementById('profileName').value.trim();
   if(!name){hint.textContent='Enter a name.';return;}
   if(name.length>50){hint.textContent='Keep your name under 50 characters.';return;}
+  if(blockSwearing(name,hint))return;
   if(!authModule||!currentUser){hint.textContent='Not signed in.';return;}
   hint.textContent='Saving...';
   try{
@@ -1283,6 +1284,12 @@ function renderTemplates(){
   showView('content');};});
 }
 const QUIZ_MATCH_LABELS=['Best match','Good match','Also fits'];
+function smoothScrollTo(el){
+ if(!el)return;
+ var reduce=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+ el.scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'});
+}
+function quizComplete(){return QUIZ.every(function(q,qi){return quizAnswers[qi]!==undefined;});}
 function renderQuiz(){
  var html='<div class="hero"><h1 class="sm">Which business fits you?</h1><p>Three questions. No right answers — just a match to where you actually are.</p></div>';
  QUIZ.forEach(function(q,qi){
@@ -1293,30 +1300,38 @@ function renderQuiz(){
  html+='<button class="btn-primary" id="quizGo">Find my match</button><div id="quizResult"></div>';
  document.getElementById('view-quiz').innerHTML=html;
  document.querySelectorAll('.quiz-opt').forEach(function(el){
-  var fn=function(){quizAnswers[parseInt(el.dataset.q,10)]=parseInt(el.dataset.o,10);renderQuiz();};
+  var fn=function(){quizAnswers[parseInt(el.dataset.q,10)]=parseInt(el.dataset.o,10);renderQuiz();if(quizComplete())smoothScrollTo(document.getElementById('quizResult'));};
   el.onclick=fn;el.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();fn();}};
  });
+ // The matches show up by themselves after the last answer; the button is a way back down to them.
+ if(quizComplete())renderQuizResult();
  document.getElementById('quizGo').onclick=function(){
-  if(Object.keys(quizAnswers).length<QUIZ.length){document.getElementById('quizResult').innerHTML='<p class="hint">Answer all three questions to get a match.</p>';return;}
-  var scores={},why={};
-  QUIZ.forEach(function(q,qi){
-   var opt=q.opts[quizAnswers[qi]],s=opt.s;
-   Object.keys(s).forEach(function(k){
-    scores[k]=(scores[k]||0)+s[k];
-    if(!why[k]||s[k]>why[k].value)why[k]={value:s[k],text:opt.t};
-   });
-  });
-  var ranked=Object.keys(scores).sort(function(a,b){return scores[b]-scores[a];}).slice(0,3);
-  document.getElementById('quizResult').innerHTML='<h2 class="section-label">Your matches</h2>'+ranked.map(function(id,i){
-   var c=DATA.find(function(x){return x.id===id;});
-   var reason=why[id]?why[id].text:'';
-   return '<button class="card" data-cat="'+id+'" style="margin-bottom:9px"><span class="card-row"><span class="badge" style="background:'+c.color+'">'+svg(c.icon,19)+'</span><span class="age-tag">'+QUIZ_MATCH_LABELS[i]+'</span></span>'+
-   '<span><h3>'+c.name+'</h3><p>'+c.desc+'</p>'+(reason?'<p class="muted-xs" style="margin-top:4px">Because you said: "'+esc(reason)+'"</p>':'')+'</span></button>';}).join('');
-  document.querySelectorAll('#quizResult .card').forEach(function(el){el.onclick=function(){activeTab='intro';openCategory(el.dataset.cat);};});
+  if(quizComplete()){smoothScrollTo(document.getElementById('quizResult'));return;}
+  document.getElementById('quizResult').innerHTML='<p class="hint">Answer all three questions to get a match.</p>';
+  smoothScrollTo(document.querySelectorAll('.quiz-q')[QUIZ.findIndex(function(q,qi){return quizAnswers[qi]===undefined;})]);
  };
+}
+function renderQuizResult(){
+ var scores={},why={};
+ QUIZ.forEach(function(q,qi){
+  var opt=q.opts[quizAnswers[qi]],s=opt.s;
+  Object.keys(s).forEach(function(k){
+   scores[k]=(scores[k]||0)+s[k];
+   if(!why[k]||s[k]>why[k].value)why[k]={value:s[k],text:opt.t};
+  });
+ });
+ var ranked=Object.keys(scores).sort(function(a,b){return scores[b]-scores[a];}).slice(0,3);
+ document.getElementById('quizResult').innerHTML='<h2 class="section-label">Your matches</h2>'+ranked.map(function(id,i){
+  var c=DATA.find(function(x){return x.id===id;});
+  var reason=why[id]?why[id].text:'';
+  return '<button class="card" data-cat="'+id+'" style="margin-bottom:9px"><span class="card-row"><span class="badge" style="background:'+c.color+'">'+svg(c.icon,19)+'</span><span class="age-tag">'+QUIZ_MATCH_LABELS[i]+'</span></span>'+
+  '<span><h3>'+c.name+'</h3><p>'+c.desc+'</p>'+(reason?'<p class="muted-xs" style="margin-top:4px">Because you said: "'+esc(reason)+'"</p>':'')+'</span></button>';}).join('');
+ document.querySelectorAll('#quizResult .card').forEach(function(el){el.onclick=function(){activeTab='intro';openCategory(el.dataset.cat);};});
 }
 
 /* ---------- AI content tool ---------- */
+// Signs in to the AI server as soon as an AI screen opens, so the first answer doesn't wait for it.
+function warmUpAI(){loadWorker().then(function(w){return w.warmUp();}).catch(function(){});}
 function aupLinkHTML(){return '<span class="link" data-legal="aup">Read the Acceptable Use Policy</span>.';}
 function renderContentTool(preset){
  var biz='';try{biz=localStorage.getItem('sg_biz')||'';}catch(e){}
@@ -1330,12 +1345,14 @@ function renderContentTool(preset){
  '<p class="hint">Edit the draft into your own voice before posting — content that sounds like you performs better.</p>'+
  '<div class="result-box" id="resultBox" hidden></div>';
  if(!preset)renderTypeChips();
+ warmUpAI();
  bindFooterLinks(document.getElementById('view-content'));
  document.getElementById('genBtn').onclick=function(){
   var b=document.getElementById('bizInput').value.trim(),box=document.getElementById('resultBox');
   if(!b){box.hidden=false;box.textContent='Tell me about your business first.';return;}
-  try{localStorage.setItem('sg_biz',b);}catch(e){}
   var task=preset?document.getElementById('customTask').value:CONTENT_TYPES.find(function(c){return c.id===selectedType;}).prompt;
+  if(findProfanity(b+' '+task)){box.hidden=false;blockSwearing(b+' '+task,box);return;}
+  try{localStorage.setItem('sg_biz',b);}catch(e){}
   generate(b,task,box,document.getElementById('genBtn'));
  };
 }
@@ -1348,8 +1365,7 @@ async function generate(biz,task,box,btn){
  box.hidden=false;box.textContent='Writing...';btn.disabled=true;
  try{
   await loadWorker();
-  var text=await workerModule.generateContent(biz,task);
-  box.textContent=text;
+  box.textContent=await workerModule.generateContent(biz,task,function(t){box.textContent=t;});
  }catch(e){box.textContent='Could not generate right now. Try again in a moment.';}
  btn.disabled=false;
 }
@@ -1433,6 +1449,7 @@ function renderAssistant(prefill){
  '</div>';
  renderChatLog();
  renderPhotoPreview();
+ warmUpAI();
  bindFooterLinks(document.getElementById('view-assistant'));
  document.querySelectorAll('#sugChips .chip').forEach(function(c){c.onclick=function(){document.getElementById('chatInput').value=c.textContent;sendChat();};});
  document.getElementById('sendBtn').onclick=sendChat;
@@ -1476,9 +1493,19 @@ function renderChatLog(){
   return '<div class="msg '+(m.role==='user'?'user':'bot')+'">'+photoHtml+body+'</div>';
  }).join('');
 }
+const MENTOR_MAX_CHARS=2000,MENTOR_MAX_TURNS=11;
+// What the mentor gets to read: the last few messages, not the whole chat. Shorter input is answered
+// faster, and the Worker rejects more than 20 messages or anything over 2000 characters.
+// The count is odd so that it starts and ends with a user message.
+function mentorTurns(){
+ return chatHistory.slice(0,-1).slice(-MENTOR_MAX_TURNS).map(function(m){return {role:m.role,content:String(m.content||'').slice(0,MENTOR_MAX_CHARS)};});
+}
 async function sendChat(){
  var input=document.getElementById('chatInput'),text=input.value.trim();
  if(!text&&!chatAttachedImage)return;
+ var hint=document.getElementById('photoErrorHint');hint.textContent='';
+ if(text.length>MENTOR_MAX_CHARS){hint.textContent='Keep it under '+MENTOR_MAX_CHARS+' characters.';return;}
+ if(blockSwearing(text,hint))return;
  var sentImage=chatAttachedImage;
  input.value='';
  chatAttachedImage=null; // ownership of previewUrl transfers to the chat-history entry below; don't revoke it
@@ -1489,7 +1516,7 @@ async function sendChat(){
  var btn=document.getElementById('sendBtn');btn.disabled=true;
  try{
   await loadWorker();
-  var turns=chatHistory.slice(0,-1).map(function(m){return {role:m.role,content:m.content};});
+  var turns=mentorTurns();
   if(sentImage&&turns.length){turns[turns.length-1].image={mimeType:sentImage.mimeType,data:sentImage.data};}
   var last=chatHistory[chatHistory.length-1],reply='',pending=false;
   var paint=function(){pending=false;var log=document.getElementById('chatLog');var bubbles=log?log.querySelectorAll('.msg.bot'):[];
@@ -1504,6 +1531,14 @@ async function sendChat(){
   last.content=reply||'Could not answer right now. Try again in a moment.';
  }catch(e){chatHistory[chatHistory.length-1].content=(e&&e.message)||'Could not answer right now. Try again in a moment.';}
  renderChatLog();btn.disabled=false;
+}
+
+/* ---------- swear-word filter (js/profanity.js) ---------- */
+// Returns true, and explains why under the field, when the text has a swear word in it.
+function blockSwearing(text,hint){
+ var w=findProfanity(text);
+ if(w&&hint)hint.textContent='Please take out "'+w+'". Swearing is not allowed on Startlet.';
+ return !!w;
 }
 
 /* ---------- feed ---------- */
@@ -1562,6 +1597,7 @@ async function submitPost(){
  var hint=document.getElementById('postHint'),text=document.getElementById('postText').value.trim();
  if(text.length<5){hint.textContent='Write at least a sentence.';return;}
  if(text.length>1000){hint.textContent='Keep it under 1000 characters.';return;}
+ if(blockSwearing(text,hint))return;
  var btn=document.getElementById('postBtn');btn.disabled=true;hint.textContent='Posting...';
  try{
   await loadFirestore();
@@ -1587,7 +1623,7 @@ function renderFeedList(){
  if(!list.length){el.innerHTML='<p class="hint">No posts here yet. Be the first.</p>';return;}
  el.innerHTML=list.map(function(p){
   var cat=DATA.find(function(c){return c.id===p.businessId;})||{name:'General',color:'#6C7BD1'};
-  var nm=p.authorName||'Someone in the community';
+  var nm=safeDisplayName(p.authorName);
   var cheered=p.cheers&&currentUser&&p.cheers[currentUser.uid];
   var isAuthor=currentUser&&p.authorId===currentUser.uid;
   var isEditing=editingPostId===p._id;
@@ -1598,7 +1634,7 @@ function renderFeedList(){
     '<p class="hint" id="editPostHint-'+p._id+'"></p>'+
     '<div class="row-links"><button type="button" class="btn-ghost" data-save-post="'+p._id+'">Save</button>'+
     '<button type="button" class="btn-ghost" data-cancel-edit-post="'+p._id+'">Cancel</button></div>')
-   :('<p style="font-size:14px;margin:0 0 10px">'+esc(p.text)+'</p>');
+   :('<p style="font-size:14px;margin:0 0 10px">'+esc(maskProfanity(p.text))+'</p>');
   var authorLineHtml=esc(nm)+(isAuthor&&!isEditing?
    ' · <span class="link" data-edit-post="'+p._id+'" role="button" tabindex="0">Edit</span>'+
    ' · <span class="link" data-delete-post="'+p._id+'" role="button" tabindex="0">Delete</span>':'');
@@ -1632,6 +1668,7 @@ async function savePostEdit(postId){
  var text=input.value.trim();
  if(!text){if(hint)hint.textContent='Write something first.';return;}
  if(text.length>1000){if(hint)hint.textContent='Keep it under 1000 characters.';return;}
+ if(blockSwearing(text,hint))return;
  var p=feedPosts.find(function(x){return x._id===postId;});
  try{await loadFirestore();await firestoreModule.editPost(postId,{text:text,milestone:p?p.milestone:''});}catch(e){if(hint)hint.textContent='Could not save — try again.';return;}
  editingPostId=null;renderFeedList();
@@ -1672,7 +1709,7 @@ function renderReplyList(postId){
  if(!list.length){el.innerHTML='<p class="hint">No replies yet.</p>';return;}
  el.innerHTML=list.map(function(r){
   var mine=currentUser&&r.authorId===currentUser.uid;
-  return '<div class="reply-row"><b>'+esc(r.authorName||'Someone in the community')+'</b><span>'+esc(r.text)+'</span>'+
+  return '<div class="reply-row"><b>'+esc(safeDisplayName(r.authorName))+'</b><span>'+esc(maskProfanity(r.text))+'</span>'+
   '<span class="muted-xs">'+timeAgo(r.createdAt)+'</span>'+
   (mine?'<span class="link" data-delete-reply="'+postId+'|'+r._id+'" role="button" tabindex="0">Delete</span>':'')+
   '</div>';
@@ -1690,6 +1727,7 @@ async function submitReply(postId){
  var text=input.value.trim();
  if(!text)return;
  if(text.length>500){if(hint)hint.textContent='Keep it under 500 characters.';return;}
+ if(blockSwearing(text,hint))return;
  input.value='';if(hint)hint.textContent='';
  try{await loadFirestore();await firestoreModule.postReply(postId,text);}catch(e){if(hint)hint.textContent='Could not post — try again.';}
 }
@@ -1786,7 +1824,7 @@ function renderLeaderboardList(){
   (mine?'<span class="chip" style="padding:2px 8px;font-size:10.5px">Your entry</span>':'')+
   (proof?'<span class="chip" style="padding:2px 8px;font-size:10.5px">Proof linked</span>':'')+
   '<span class="muted-xs ml">self-reported</span></div>'+
-  '<p style="font-size:14px;margin:0 0 6px"><b>'+esc(String(e.salesCount))+'</b> sales — '+esc(e.displayName||'Someone in the community')+'</p>'+
+  '<p style="font-size:14px;margin:0 0 6px"><b>'+esc(String(e.salesCount))+'</b> sales — '+esc(safeDisplayName(e.displayName))+'</p>'+
   (proof?'<a class="pill" target="_blank" rel="noopener noreferrer" href="'+esc(proof)+'">View store</a>':'')+
   '</div>';
  }).join('');

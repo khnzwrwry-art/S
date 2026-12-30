@@ -165,7 +165,7 @@ export async function postToFeed({ businessId, milestone, text }) {
   if (!user) throw new Error("Not signed in");
   await addDoc(collection(db, "posts"), {
     authorId: user.uid,
-    authorName: user.displayName || "Someone in the community",
+    authorName: window.safeDisplayName(user.displayName), // js/profanity.js
     businessId,
     milestone,
     text,
@@ -215,7 +215,7 @@ export async function postReply(postId, text) {
   if (!user) throw new Error("Not signed in");
   await addDoc(collection(db, "posts", postId, "replies"), {
     authorId: user.uid,
-    authorName: user.displayName || "Someone in the community",
+    authorName: window.safeDisplayName(user.displayName),
     text,
     createdAt: serverTimestamp(),
   });

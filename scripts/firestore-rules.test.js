@@ -3,9 +3,6 @@
 // Tests for firestore.rules against the Firebase Local Emulator Suite.
 // This never touches production data — it runs entirely against a local emulator.
 //
-// I can't run this myself: this sandbox has no network path to npm or to download the
-// emulator's Java-based Firestore binary. It's meant to run from Cloud Shell, which has both.
-//
 // ---- ONE-TIME SETUP (in Cloud Shell) ----
 //   cd ~/S
 //   npm install --no-save @firebase/rules-unit-testing firebase
@@ -154,6 +151,42 @@ async function test(name, fn) {
     await assertSucceeds(deleteDoc(doc(alice.firestore(), 'posts/' + alicePostId)));
   });
 
+  console.log('\n--- swear-word filter ---');
+
+  const { serverTimestamp: now } = require('firebase/firestore');
+  const { findProfanity } = require('../js/profanity.js');
+  const postAs = (over) => addDoc(collection(alice.firestore(), 'posts'), Object.assign({
+    authorId: 'alice', authorName: 'Alice', businessId: 'dropship', milestone: 'Just started', text: 'hello', cheers: {}, createdAt: now(),
+  }, over));
+  for (const text of ['what the FUCK', 'line one\nthis is shit\nline three', 'you dick', 'בן זונה', 'יא שרמוטה', 'חרא', 'пиздец']) {
+    await test('post rejected: ' + JSON.stringify(text), async () => {
+      assert.ok(findProfanity(text), 'the app itself must block this too');
+      await assertFails(postAs({ text }));
+    });
+  }
+  for (const text of ['first class glasses', 'cocktail recipes in Scunthorpe... no, in Leeds', 'shiitake kits', 'חנות מזונות ותזונה', 'הזין את הנתונים בלי ביזיון', 'line one\nline two 🎉', 'x'.repeat(1000), 'א'.repeat(1000)]) {
+    await test('post allowed: ' + JSON.stringify(text.slice(0, 50)), async () => { await assertSucceeds(postAs({ text })); });
+  }
+  await test('a swear word in the author name is rejected', async () => { await assertFails(postAs({ authorName: 'Mr Shit' })); });
+  await test('a swear word in the milestone is rejected', async () => { await assertFails(postAs({ milestone: 'fuck' })); });
+
+  let dirtyId;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    dirtyId = (await addDoc(collection(ctx.firestore(), 'posts'), {
+      authorId: 'alice', authorName: 'Shit Shop', businessId: 'dropship', milestone: 'Just started', text: 'old shit post', cheers: {}, createdAt: now(),
+    })).id;
+  });
+  const dirty = (who) => doc(who.firestore(), 'posts/' + dirtyId);
+  await test('an old post with swearing can still get cheers', async () => { await assertSucceeds(updateDoc(dirty(bob), { 'cheers.bob': true })); });
+  await test('editing a post to add swearing is rejected', async () => { await assertFails(updateDoc(dirty(alice), { text: 'more shit' })); });
+  await test('an old post with swearing can be cleaned up by its author', async () => { await assertSucceeds(updateDoc(dirty(alice), { text: 'all clean' })); });
+  await test('an old post with swearing can be deleted by its author', async () => { await assertSucceeds(deleteDoc(dirty(alice))); });
+  await test('a leaderboard name with swearing is rejected', async () => {
+    await assertFails(setDoc(doc(alice.firestore(), 'leaderboard/alice_social'), {
+      ownerId: 'alice', displayName: 'Fuck Inc', businessId: 'social', businessName: 'Social', salesCount: 1, proofUrl: null, selfReported: true,
+    }));
+  });
+
   console.log('\n--- posts/{postId}/replies/{replyId} ---');
 
   let replyHostPostId;
@@ -170,6 +203,12 @@ async function test(name, fn) {
     const { serverTimestamp } = require('firebase/firestore');
     await assertSucceeds(addDoc(collection(bob.firestore(), 'posts/' + replyHostPostId + '/replies'), {
       authorId: 'bob', authorName: 'Bob', text: 'nice!', createdAt: serverTimestamp(),
+    }));
+  });
+
+  await test('a reply with swearing is rejected', async () => {
+    await assertFails(addDoc(collection(bob.firestore(), 'posts/' + replyHostPostId + '/replies'), {
+      authorId: 'bob', authorName: 'Bob', text: 'this is bullshit', createdAt: now(),
     }));
   });
 
